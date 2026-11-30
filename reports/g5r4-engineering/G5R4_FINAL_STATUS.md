@@ -8,7 +8,7 @@ The existing VM1 installation provides Suricata 8.0.3 RELEASE with AF_PACKET and
 
 The one approved corrected rerun executed ten native empty → exact-candidate → empty cycles. All native stats matched 0/0/0, then 1/0/0 for the exact candidate, then 0/0/0 after every rollback; failed-rules responses were empty. The native socket contract, exact candidate load and rollback pass. The runner stopped with an overall cleanup failure because Suricata left its socket pathname after a clean process exit. I preserved the evidence, manually removed the isolated test directory and staging files, and confirmed production and process state unchanged. The runner now removes a verified stale socket after exit and writes parent cleanup evidence separately; those fixes have offline tests only and were not retried natively.
 
-The offline observer freshness policy, full 15-second observation windows, correlation, rollback/deadline controls, and frozen artifacts are preserved. The historical production ruleset failure remains unattributed because original diagnostics were not recovered. Runtime acceptance remains NOT_RUN; the 300-second end-to-end feasibility remains UNVERIFIED until native timing evidence exists.
+The offline observer freshness policy, full 15-second observation windows, correlation, rollback/deadline controls, and frozen artifacts are preserved. The historical production ruleset failure remains unattributed because original diagnostics were not recovered. Runtime acceptance remains NOT_RUN; the 300-second end-to-end feasibility remains UNVERIFIED until the full activation path is timed.
 
 ## Current verification and remote state
 
