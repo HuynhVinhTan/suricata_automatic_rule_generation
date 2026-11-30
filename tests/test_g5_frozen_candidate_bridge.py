@@ -338,7 +338,7 @@ def test_runtime_result_requires_rollback_cleanup_and_unchanged_production():
                 "clock_type": "monotonic",
             })
     result = {
-        "schema_version": "g5_frozen_runtime_acceptance_v2",
+        "schema_version": "g5_frozen_runtime_acceptance_v3",
         "candidate_id": candidate["candidate_id"],
         "sid": candidate["sid"],
         "rule_file_sha256": candidate["rule_file_sha256"],
@@ -346,8 +346,15 @@ def test_runtime_result_requires_rollback_cleanup_and_unchanged_production():
             json.dumps(replay, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest(),
         "owner_authorization_sha256": "2" * 64,
-        "elapsed_seconds": 1,
-        "max_runtime_seconds": 300,
+        "attempt_elapsed_seconds": 2,
+        "activation_elapsed_seconds": 1,
+        "max_activation_seconds": 300,
+        "attempt_started_at": "2026-11-27T00:00:00+00:00",
+        "activation_window_started_at": "2026-11-27T00:00:00.500000+00:00",
+        "activation_window_ended_at": "2026-11-27T00:00:01.500000+00:00",
+        "authorization_expires_at": "2026-11-27T00:15:00+00:00",
+        "authorization_remaining_seconds_at_start": 900,
+        "attempt_elapsed_clock": "monotonic",
         "deadline_enforced": True,
         "candidate_loaded": True,
         "attack_replay_passed": True,
@@ -376,6 +383,19 @@ def test_runtime_result_requires_rollback_cleanup_and_unchanged_production():
     ):
         broken = dict(signed)
         broken[field] = value
+        with pytest.raises(FrozenCandidateError, match="runtime"):
+            verify_frozen_runtime_result(candidate, replay, broken, runtime_public)
+
+    for field, value in (
+        ("activation_elapsed_seconds", 301),
+        ("attempt_elapsed_seconds", 901),
+        ("activation_window_ended_at", "2026-11-27T00:16:00+00:00"),
+        ("activation_window_started_at", "2026-11-27T00:00:03+00:00"),
+        ("authorization_remaining_seconds_at_start", 901),
+    ):
+        broken = {key: item for key, item in signed.items() if not key.startswith("attestation_")}
+        broken[field] = value
+        broken = sign_record(broken, runtime_private, b"runtime-password", domain="g5-frozen-runtime-v1")
         with pytest.raises(FrozenCandidateError, match="runtime"):
             verify_frozen_runtime_result(candidate, replay, broken, runtime_public)
 
@@ -418,12 +438,18 @@ def test_runtime_result_latency_trace_is_bound_to_candidate_run():
     with trace.stage("isolated_runtime_activation", component="runtime"):
         pass
     result = {
-        "schema_version": "g5_frozen_runtime_acceptance_v2",
+        "schema_version": "g5_frozen_runtime_acceptance_v3",
         "candidate_id": candidate["candidate_id"], "sid": candidate["sid"],
         "rule_file_sha256": candidate["rule_file_sha256"],
         "replay_evidence_sha256": hashlib.sha256(json.dumps(replay, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
-        "owner_authorization_sha256": "2" * 64, "elapsed_seconds": 1,
-        "max_runtime_seconds": 300, "deadline_enforced": True,
+        "owner_authorization_sha256": "2" * 64, "attempt_elapsed_seconds": 2,
+        "activation_elapsed_seconds": 1, "max_activation_seconds": 300,
+        "attempt_started_at": "2026-11-27T00:00:00+00:00",
+        "activation_window_started_at": "2026-11-27T00:00:00.500000+00:00",
+        "activation_window_ended_at": "2026-11-27T00:00:01.500000+00:00",
+        "authorization_expires_at": "2026-11-27T00:15:00+00:00",
+        "authorization_remaining_seconds_at_start": 900,
+        "attempt_elapsed_clock": "monotonic", "deadline_enforced": True,
         "candidate_loaded": True, "attack_replay_passed": True,
         "normal_replay_passed": True, "negative_control_passed": True,
         "rollback_verified": True, "post_rollback_verified": True,

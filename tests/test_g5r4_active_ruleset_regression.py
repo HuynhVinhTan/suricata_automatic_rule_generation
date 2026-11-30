@@ -120,7 +120,8 @@ def _runtime_harness(tmp_path, monkeypatch, candidate_bytes, *, fail_first_reloa
     runtime._check_deadline = lambda: None
     diagnostics = []
     runtime._record_diagnostic = lambda phase, **details: diagnostics.append((phase, details))
-    state = {"loaded": 0, "reloads": 0, "stopped": False}
+    state = {"loaded": 0, "reloads": 0, "stopped": False, "activation_at_reload": []}
+    runtime._last_reload_timings = state["activation_at_reload"]
 
     def start():
         runtime._old_rules = b"# empty isolated baseline\n"
@@ -134,6 +135,10 @@ def _runtime_harness(tmp_path, monkeypatch, candidate_bytes, *, fail_first_reloa
         command = argv[2]
         if command == "ruleset-reload-rules":
             state["reloads"] += 1
+            state["activation_at_reload"].append((
+                runtime.active_rules.read_bytes() == candidate_bytes,
+                runtime.activation_elapsed_seconds,
+            ))
             if fail_first_reload and state["reloads"] == 1:
                 return SimpleNamespace(returncode=1, stdout="", stderr="synthetic reload failure")
             state["loaded"] = int(runtime.active_rules.read_bytes() == candidate_bytes)
@@ -170,6 +175,72 @@ def test_candidate_rules_load_and_rollback_through_suricatasc_contract(tmp_path,
     assert runtime._verify_rollback_impl(9103005, hashlib.sha256(candidate).hexdigest()) is True
     assert runtime.active_rules.read_bytes() == b"# empty isolated baseline\n"
     assert runtime.post_rollback_verified is True
+
+
+def test_candidate_reload_starts_a_distinct_activation_clock(tmp_path, monkeypatch):
+    candidate = b'alert tcp any any -> any any (msg:"synthetic candidate"; sid:9103005; rev:1;)\n'
+    runtime, source, _, _ = _runtime_harness(tmp_path, monkeypatch, candidate)
+
+    assert runtime._activate_impl(source, 9103005, hashlib.sha256(candidate).hexdigest()) is True
+
+    assert runtime.activation_window_started_monotonic is not None
+    assert runtime.activation_window_deadline_monotonic == runtime.activation_window_started_monotonic + 300
+    candidate_reload = next(
+        elapsed for is_candidate, elapsed in runtime._last_reload_timings if is_candidate
+    )
+    assert candidate_reload is not None and candidate_reload < 1
+
+
+def test_empty_ruleset_verification_ends_activation_clock_before_post_rollback_probes(
+    tmp_path, monkeypatch,
+):
+    candidate = b'alert tcp any any -> any any (msg:"synthetic candidate"; sid:9103005; rev:1;)\n'
+    runtime, source, _, _ = _runtime_harness(tmp_path, monkeypatch, candidate)
+    assert runtime._activate_impl(source, 9103005, hashlib.sha256(candidate).hexdigest()) is True
+    assert runtime._rollback_impl(source, 9103005, hashlib.sha256(candidate).hexdigest()) is True
+    assert any(
+        not is_candidate and elapsed is not None
+        for is_candidate, elapsed in runtime._last_reload_timings
+    )
+
+    assert runtime._verify_rollback_impl(9103005, hashlib.sha256(candidate).hexdigest()) is True
+
+    assert runtime.activation_window_ended_monotonic is not None
+    assert runtime.activation_elapsed_seconds <= 300
+
+
+def test_runtime_measures_empty_reload_and_verification_for_rollback_reserve(tmp_path, monkeypatch):
+    candidate = b'alert tcp any any -> any any (msg:"synthetic candidate"; sid:9103005; rev:1;)\n'
+    runtime, source, state, _ = _runtime_harness(tmp_path, monkeypatch, candidate)
+    runtime.require_rollback_calibration = True
+
+    assert runtime._activate_impl(source, 9103005, hashlib.sha256(candidate).hexdigest()) is True
+
+    assert len(runtime.rollback_reload_samples) == 3
+    assert runtime.rollback_reserve_seconds >= 5
+    assert state["activation_at_reload"][:3] == [(False, None)] * 3
+    assert state["activation_at_reload"][3][0] is True
+
+
+def test_post_rollback_probes_start_after_activation_clock_ends(tmp_path, monkeypatch):
+    candidate = b'alert tcp any any -> any any (msg:"synthetic candidate"; sid:9103005; rev:1;)\n'
+    runtime, source, _, _ = _runtime_harness(tmp_path, monkeypatch, candidate)
+    clock = {"value": 100.0}
+    monkeypatch.setattr(runtime_module.time, "monotonic", lambda: clock["value"])
+    observed = []
+    runtime._run_probe_plan = lambda phase, *, stop_on_failure: (
+        observed.append((phase, runtime.activation_window_ended_monotonic))
+        or clock.update(value=clock["value"] + 60.0) or True
+    )
+
+    assert runtime._activate_impl(source, 9103005, hashlib.sha256(candidate).hexdigest()) is True
+    assert runtime._rollback_impl(source, 9103005, hashlib.sha256(candidate).hexdigest()) is True
+    runtime.probe_plan = ({"case": "N1", "label": "NORMAL"},)
+    assert runtime._verify_rollback_impl(9103005, hashlib.sha256(candidate).hexdigest()) is True
+
+    assert observed == [("rollback", runtime.activation_window_ended_monotonic)]
+    assert runtime.activation_window_ended_monotonic is not None
+    assert runtime.activation_elapsed_seconds == 0.0
 
 
 def test_reload_failure_keeps_failure_evidence_and_empty_rollback_verifies(tmp_path, monkeypatch):

@@ -2,36 +2,43 @@
 
 ## Executed verification
 
-| Area | Command/files | Result |
+| Area | Command | Result |
 |---|---|---:|
-| Focused lifecycle, ruleset, native-readiness, evidence, ACL, and observer regression set | `PYTHONPATH=src python -m pytest -q` over the nine G5R4-focused test files | **180 passed, 4 skipped** |
-| Complete offline suite | `PYTHONPATH=src python -m pytest -q` | **742 passed, 51 skipped in 154.85 seconds** |
-| Python syntax compilation | `python -m compileall -q backend src scripts tests` | PASS |
-| Whitespace validation | `git diff --check` | PASS |
+| Focused activation, reload/rollback, preflight, result-signature, observer, privilege/ACL tests | `PYTHONPATH=src python -m pytest -q tests/test_g5_activation_deadlines.py tests/test_g5r4_active_ruleset_regression.py tests/test_isolated_runtime_preflight.py tests/test_g5_frozen_candidate_bridge.py tests/test_g5_probe_observer_hardening.py tests/test_g5_privilege_separation.py` | **167 passed, 4 skipped** |
+| Complete offline suite | `PYTHONPATH=src python -m pytest -q` | **763 passed, 51 skipped** |
+| Python syntax compilation | `python -m compileall -q backend src scripts tests` | **PASS** |
+| Whitespace validation | `git diff --check` | **PASS** |
+| Operator and native harness CLI help | `python scripts/operate_frozen_rst_once.py --help`; `python scripts/test_native_suricata803_ruleset_reload.py --help` | **PASS**; help only, no runtime action |
+| Official 8.0.3 source signature | OISF detached signature checked with isolated GPG home and pinned full fingerprint | **PASS**; source provenance only |
+| Standalone JSON/YAML fixtures under `tests/` | `rg --files tests` filtered for `.json`, `.yaml`, `.yml` | **None present**; test-generated/synthetic structures are covered by pytest |
 
-## Observer cases
-
-| Case | Expected behavior | Result |
-|---|---|---|
-| Effective stats interval | Generated isolated YAML writes Suricata 8.0.3's 8-second default; runtime reads effective YAML | PASS offline |
-| Fresh prior stats | Latest complete valid pre-replay record within 2 intervals is used | PASS |
-| Stale prior stats | Wait for a fresh record within the existing 15-second baseline bound | PASS |
-| Missing pre-replay stats | Fail closed after bounded wait | PASS |
-| Future timestamp | Reject pre-replay and observation records | PASS |
-| Counter reset | Reject regressing stats counters | PASS |
-| First probe | Acquire a valid baseline and keep full 15-second observation | PASS offline |
-| Subsequent probe | Reuse the latest successful post-replay stats sample when fresh | PASS |
-| First rollback probe | Reuse fresh successful active-probe baseline if within freshness window | PASS |
-| Subsequent rollback probes | Reuse the latest successful rollback-probe stats sample | PASS |
-| PCAP/EVE correlation | Preserve complete tuple and flow-ID correlation | PASS offline |
-
-## Ruleset and native integration
+## Deadline and observer cases
 
 | Case | Result |
 |---|---|
-| Empty baseline 0/0/0, exact candidate 1/0/0, then empty rollback 0/0/0 | PASS with synthetic socket fixtures only |
-| Wrong counts, malformed response, reload failure diagnostics | PASS offline |
-| Native Suricata 8.0.3 empty → candidate → empty reload | **BLOCKED**: no installed Suricata/suricatasc; Docker engine unavailable; no captured native response |
-| Full active and rollback PCAP replay cohort | **NOT RUN**: no VM/runtime activity and frozen PCAP files unavailable |
+| 120-second syntax validation does not start activation clock | PASS offline |
+| Candidate reload starts activation clock | PASS offline |
+| Active probes consume monotonic activation time | PASS offline |
+| Mandatory rollback and empty stats end activation clock | PASS offline |
+| Post-rollback probes run after activation clock ends | PASS offline |
+| Authorization expiry maps once to outer monotonic deadline; expired auth rejected | PASS offline |
+| Wall-clock change does not extend activation deadline | PASS offline |
+| Probe admission preserves measured rollback reserve | PASS offline |
+| Activation overrun records failure; no signed PASS | PASS offline |
+| ACL subprocess and process-shutdown waits are bounded by outer deadline | PASS offline |
+| EVE fresh/stale/missing/future sample, counter reset, first/subsequent probe baselines | PASS offline |
+| Full 15-second production window and tuple/flow-ID correlation | PASS offline contract tests; native runtime not run |
 
-The native integration status does not derive from the synthetic fixtures. No native output is claimed.
+## Ruleset/native cases
+
+| Case | Result |
+|---|---|
+| Empty baseline, exact candidate count, reload failure evidence, rollback stats contract | PASS using synthetic socket fixtures only |
+| Native actual Suricata 8.0.3 empty → candidate → empty reload | BLOCKED; no native binary built or executed |
+| Native `suricatasc` raw output/parser fixture | BLOCKED; no actual CLI output captured; no fixture fabricated |
+| Exact candidate SHA256 and SID 9103005 native load | BLOCKED; exact bytes unavailable |
+| Native rollback timing samples and socket/process cleanup evidence | BLOCKED; native daemon not started |
+| Twelve frozen PCAP packet counts/replay durations | UNAVAILABLE; no frozen PCAPs in known worktrees |
+| Runtime acceptance / VM activity | NOT RUN by instruction |
+
+The source tarball signature verification is a source provenance check, not native integration. Synthetic and offline results are not represented as native evidence.

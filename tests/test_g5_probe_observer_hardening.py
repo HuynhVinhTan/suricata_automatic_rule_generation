@@ -279,7 +279,9 @@ def test_normal_waits_full_window_and_fails_on_late_candidate_alert(monkeypatch,
             return (_event("alert", signature_id=9103005),)
         return ()
 
-    runtime, pcap, _, sleeps = _probe(tmp_path, monkeypatch, records=delayed)
+    runtime, pcap, _, sleeps = _probe(
+        tmp_path, monkeypatch, records=delayed, timeout=0.2,
+    )
     assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="N1", label="NORMAL") is False
     assert sleeps["count"] >= 2
     assert runtime.probe_results[-1]["failure_reason"] == "candidate_alert_expectation_mismatch"

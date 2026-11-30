@@ -623,7 +623,7 @@ def test_reload_failure_is_recorded_with_phase_and_socket_error(tmp_path):
     runtime.diagnostic_path = tmp_path / "logs" / "runtime-diagnostics.jsonl"
     runtime._record_diagnostic = IsolatedSuricataRuntime._record_diagnostic.__get__(runtime)
     runtime._measure_bool = lambda _name, _component, operation: operation()
-    runtime._command = lambda _command: (_ for _ in ()).throw(
+    runtime._command = lambda _command, **_kwargs: (_ for _ in ()).throw(
         IsolatedRuntimeError("socket command failed: reload rejected")
     )
 
@@ -664,6 +664,7 @@ def test_failed_frozen_attempt_records_failure_cleanup_rollback_and_production_s
         "target_vm": operate_frozen_rst_once.VM1_HOST,
         "interface": "lo",
         "isolated_root": str((tmp_path / "isolated").resolve()),
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
     }
     values = iter((candidate, replay, owner))
     audit_path = tmp_path / "isolated" / "audit" / "owner-once.jsonl"
@@ -728,7 +729,7 @@ def test_failed_frozen_attempt_records_failure_cleanup_rollback_and_production_s
     monkeypatch.setattr(operate_frozen_rst_once, "_read_json", lambda _path: next(values))
     monkeypatch.setattr(operate_frozen_rst_once, "verify_frozen_candidate", lambda *args: {})
     monkeypatch.setattr(operate_frozen_rst_once, "verify_frozen_replay_attestation", lambda *args: True)
-    monkeypatch.setattr(operate_frozen_rst_once, "verify_frozen_owner_authorization", lambda *args: True)
+    monkeypatch.setattr(operate_frozen_rst_once, "verify_frozen_owner_authorization", lambda *args, **kwargs: True)
     monkeypatch.setattr(operate_frozen_rst_once, "_require_runtime_keypair", lambda *args: None)
     monkeypatch.setattr(operate_frozen_rst_once, "_require_candidate_baseline", lambda *args: None)
     probe_paths = [
@@ -1014,6 +1015,8 @@ def test_active_plan_marks_unrun_probes_and_rollback_attempts_all(monkeypatch, t
     runtime = object.__new__(IsolatedSuricataRuntime)
     runtime.probe_results = []
     runtime.deadline_monotonic = None
+    runtime.activation_window_deadline_monotonic = runtime_module.time.monotonic() + 300
+    runtime.rollback_reserve_seconds = 5
     runtime.probe_plan = [
         {"case": f"P{index}", "label": "ATTACK", "scenario": "attack", "path": str(tmp_path / f"{index}.pcap"), "pcap_sha256": "a" * 64, "expected_alert": True}
         for index in range(6)
@@ -1026,6 +1029,7 @@ def test_active_plan_marks_unrun_probes_and_rollback_attempts_all(monkeypatch, t
         return False
 
     runtime._pcap_probe = fail_probe
+    runtime._activation_plan_seconds = lambda _index=0: 0
     assert runtime._run_probe_plan("active", stop_on_failure=True) is False
     active = [item for item in runtime.probe_results if item["phase"] == "active"]
     assert [item["outcome"] for item in active] == ["FAIL"] + ["NOT_RUN"] * 5
@@ -1046,7 +1050,7 @@ def test_rollback_requires_traffic_proof_even_without_candidate_alert(tmp_path):
     runtime.probe_plan = [
         {"case": "N1", "label": "NORMAL", "scenario": "normal", "path": str(tmp_path / "n1.pcap"), "pcap_sha256": "b" * 64, "expected_alert": False}
     ]
-    runtime._rules_loaded = lambda exact: exact == 0
+    runtime._rules_loaded = lambda exact, **_kwargs: exact == 0
     runtime.probe_results = []
     runtime.shutdown = lambda: True
     calls = []
@@ -1069,7 +1073,7 @@ def test_rollback_verification_requires_cleanup_success(tmp_path):
         "expected_alert": False,
     }]
     runtime.probe_results = []
-    runtime._rules_loaded = lambda exact: exact == 0
+    runtime._rules_loaded = lambda exact, **_kwargs: exact == 0
     runtime._pcap_probe = lambda *args, **kwargs: True
 
     def failed_cleanup():
@@ -1110,6 +1114,7 @@ def test_frozen_runtime_keypair_is_checked_before_lifecycle_side_effects(monkeyp
         "target_vm": operate_frozen_rst_once.VM1_HOST,
         "interface": "lo",
         "isolated_root": str((tmp_path / "isolated").resolve()),
+        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
     }
     values = iter((candidate, replay, owner))
     lifecycle_created = []
@@ -1119,7 +1124,7 @@ def test_frozen_runtime_keypair_is_checked_before_lifecycle_side_effects(monkeyp
     monkeypatch.setattr(operate_frozen_rst_once, "_read_json", lambda _path: next(values))
     monkeypatch.setattr(operate_frozen_rst_once, "verify_frozen_candidate", lambda *args: {})
     monkeypatch.setattr(operate_frozen_rst_once, "verify_frozen_replay_attestation", lambda *args: True)
-    monkeypatch.setattr(operate_frozen_rst_once, "verify_frozen_owner_authorization", lambda *args: True)
+    monkeypatch.setattr(operate_frozen_rst_once, "verify_frozen_owner_authorization", lambda *args, **kwargs: True)
     monkeypatch.setattr(operate_frozen_rst_once, "production_snapshot", lambda *args, **kwargs: {"production_rules_sha256": "b" * 64})
     monkeypatch.setattr(operate_frozen_rst_once, "_require_candidate_baseline", lambda *args: None)
     monkeypatch.setattr(operate_frozen_rst_once, "_probe_paths", lambda *args: [])

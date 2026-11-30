@@ -6,10 +6,17 @@ from __future__ import annotations
 import argparse
 import getpass
 import json
+import math
 import os
 import socket
+import sys
+import time
 from datetime import datetime, timezone
 from pathlib import Path
+
+if __package__ in (None, ""):
+    _repository_root = Path(__file__).resolve().parents[1]
+    sys.path[:0] = [str(_repository_root), str(_repository_root / "src")]
 
 from netids.g5_frozen_candidate import (
     FROZEN_OWNER_DOMAIN,
@@ -80,6 +87,29 @@ def _production_state(before, after):
     return "unchanged" if before == after else "changed"
 
 
+def _deadline_from_authorization(
+    authorization, *, started_at: datetime, started_monotonic: float,
+):
+    if not isinstance(authorization, dict) or not isinstance(authorization.get("expires_at"), str):
+        raise OperationError("signed authorization expiry is missing")
+    try:
+        expires = datetime.fromisoformat(authorization["expires_at"].replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise OperationError("signed authorization expiry is invalid") from exc
+    if expires.tzinfo is None or started_at.tzinfo is None:
+        raise OperationError("signed authorization expiry must include a timezone")
+    expires = expires.astimezone(timezone.utc)
+    remaining = (expires - started_at.astimezone(timezone.utc)).total_seconds()
+    if not math.isfinite(remaining) or remaining <= 0:
+        raise OperationError("signed authorization has expired")
+    return started_monotonic + remaining, expires.isoformat(), remaining
+
+
+def _check_outer_deadline(deadline_monotonic):
+    if time.monotonic() >= deadline_monotonic:
+        raise OperationError("signed authorization expired during the complete attempt")
+
+
 def execute_frozen_once(
     *, candidate_file, replay_file, owner_file, replay_public_file, owner_public_file,
     runtime_public_file,
@@ -87,6 +117,8 @@ def execute_frozen_once(
     attempt_id, probe_specs, audit_path, failure_path,
     runtime_private_pem, runtime_private_password,
 ):
+    attempt_started_at = datetime.now(timezone.utc)
+    started_monotonic = time.monotonic()
     if not is_verified_vm1_host():
         raise OperationError("owner authorization is only for verified VM1")
     try:
@@ -134,8 +166,17 @@ def execute_frozen_once(
         if not verify_frozen_replay_attestation(candidate, replay, replay_public):
             raise OperationError("untrusted or mismatched frozen replay attestation")
     with latency.stage("owner_authorization_verification", component="human"):
-        if not verify_frozen_owner_authorization(candidate, replay, owner, replay_public, owner_public, runtime_public):
+        if not verify_frozen_owner_authorization(
+            candidate, replay, owner, replay_public, owner_public, runtime_public,
+            now=attempt_started_at,
+        ):
             raise OperationError("untrusted or mismatched frozen owner authorization")
+    deadline, authorization_expires_at, authorization_remaining_at_start = (
+        _deadline_from_authorization(
+            owner, started_at=attempt_started_at, started_monotonic=started_monotonic,
+        )
+    )
+    _check_outer_deadline(deadline)
     if (
         owner.get("runtime_id") != RUNTIME_ID
         or owner.get("target_vm") != VM1_HOST
@@ -145,17 +186,17 @@ def execute_frozen_once(
         raise OperationError("frozen owner authorization scope mismatch")
     if Path(audit_path).resolve() != Path(isolated_root).resolve() / "audit" / "owner-once.jsonl":
         raise OperationError("audit path must be the candidate-specific persistent one-shot ledger")
+    _check_outer_deadline(deadline)
     with latency.stage("production_safety_snapshot_before", component="runtime"):
         before = production_snapshot(production_yaml, production_rules, forbidden_sid=SID)
+    _check_outer_deadline(deadline)
     _require_candidate_baseline(candidate, before)
     with latency.stage("probe_hash_verification", component="runtime"):
         probe_plan = _probe_paths(probe_specs, replay["probe_plan"])
         _require_runtime_keypair(runtime_private_pem, runtime_private_password, runtime_public)
+    _check_outer_deadline(deadline)
     lifecycle = None
     runtime = None
-    started = datetime.now(timezone.utc)
-    started_monotonic = __import__("time").monotonic()
-    deadline = started_monotonic + 300
     after = None
     operation_error = None
     cleanup_verified = False
@@ -163,6 +204,7 @@ def execute_frozen_once(
     cleanup_artifacts_removed = False
     signed = None
     try:
+        _check_outer_deadline(deadline)
         lifecycle = RuleLifecycle(
             audit_path, isolated_root=isolated_root,
             replay_verification_key=replay_public, owner_verification_key=owner_public,
@@ -181,22 +223,30 @@ def execute_frozen_once(
             normal_pcap=next(probe["path"] for probe in probe_plan if probe["label"] == "NORMAL"),
             normal_sha256=next(probe["pcap_sha256"] for probe in probe_plan if probe["label"] == "NORMAL"),
             probe_plan=probe_plan, deadline_monotonic=deadline,
+            require_rollback_calibration=True,
             candidate_sid=SID, candidate_rule_sha256=candidate["rule_sha256"],
             root=isolated_root, attempt_id=attempt_id, latency_trace=latency,
         )
         staged = lifecycle.stage(proposed, Path(isolated_root) / "rules", activate=True, runtime=runtime)
+        _check_outer_deadline(deadline)
         if staged.get("status") != "active_in_isolated_lab":
             raise OperationError("candidate did not reach verified active isolated state")
         lifecycle.rollback(proposed, runtime=runtime)
+        _check_outer_deadline(deadline)
         if proposed.get("state") != "ROLLED_BACK":
             raise OperationError("mandatory rollback was not verified")
-        elapsed_seconds = round(__import__("time").monotonic() - started_monotonic, 3)
-        if elapsed_seconds > 300:
-            raise OperationError("owner-authorized operation exceeded 300 seconds")
+        if (
+            runtime.activation_window_started_monotonic is None
+            or runtime.activation_window_ended_monotonic is None
+            or runtime.activation_window_within_limit is not True
+        ):
+            raise OperationError("candidate activation exceeded 300 seconds or was not completely verified")
         with latency.stage("production_safety_snapshot_after", component="runtime"):
             after = production_snapshot(production_yaml, production_rules, forbidden_sid=SID)
+        _check_outer_deadline(deadline)
         if before != after:
             raise OperationError("production before/after state changed")
+        attempt_elapsed_seconds = max(0.0, time.monotonic() - started_monotonic)
         result = {
             "schema_version": FROZEN_RUNTIME_SCHEMA,
             "candidate_id": candidate["candidate_id"],
@@ -204,8 +254,15 @@ def execute_frozen_once(
             "rule_file_sha256": candidate["rule_file_sha256"],
             "replay_evidence_sha256": _digest(replay),
             "owner_authorization_sha256": _digest(owner),
-            "elapsed_seconds": elapsed_seconds,
-            "max_runtime_seconds": 300,
+            "attempt_elapsed_seconds": attempt_elapsed_seconds,
+            "activation_elapsed_seconds": runtime.activation_elapsed_seconds,
+            "max_activation_seconds": 300,
+            "activation_window_started_at": runtime.activation_window_started_at,
+            "activation_window_ended_at": runtime.activation_window_ended_at,
+            "authorization_expires_at": authorization_expires_at,
+            "authorization_remaining_seconds_at_start": authorization_remaining_at_start,
+            "attempt_started_at": attempt_started_at.isoformat(),
+            "attempt_elapsed_clock": "monotonic",
             "deadline_enforced": True,
             "candidate_loaded": True,
             "attack_replay_passed": True,
@@ -228,6 +285,7 @@ def execute_frozen_once(
         if not private_key_matches_public(runtime_private_pem, runtime_private_password, runtime_public):
             raise OperationError("runtime private key does not match the trusted runtime public key")
         signed = sign_record(result, runtime_private_pem, runtime_private_password, domain=FROZEN_RUNTIME_DOMAIN)
+        _check_outer_deadline(deadline)
         verify_frozen_runtime_result(candidate, replay, signed, runtime_public)
     except Exception as exc:
         operation_error = exc
@@ -247,6 +305,9 @@ def execute_frozen_once(
         else:
             cleanup_process_stopped = True
             cleanup_artifacts_removed = True
+
+    if operation_error is None and time.monotonic() >= deadline:
+        operation_error = OperationError("signed authorization expired during cleanup")
 
     if operation_error is not None:
         if before is not None:
@@ -307,6 +368,21 @@ def execute_frozen_once(
             "diagnostic_log_path": str(diagnostic_path) if diagnostic_path is not None else None,
             "diagnostic_log_sha256": diagnostic_sha256,
             "probe_results": list(getattr(runtime, "probe_results", ())) if runtime is not None else [],
+            "attempt_elapsed_seconds": max(0.0, time.monotonic() - started_monotonic),
+            "activation_elapsed_seconds": (
+                getattr(runtime, "activation_elapsed_seconds", None) if runtime is not None else None
+            ),
+            "max_activation_seconds": 300,
+            "activation_window_started_at": (
+                getattr(runtime, "activation_window_started_at", None) if runtime is not None else None
+            ),
+            "activation_window_ended_at": (
+                getattr(runtime, "activation_window_ended_at", None) if runtime is not None else None
+            ),
+            "authorization_expires_at": authorization_expires_at,
+            "authorization_remaining_seconds_at_start": authorization_remaining_at_start,
+            "attempt_started_at": attempt_started_at.isoformat(),
+            "attempt_elapsed_clock": "monotonic",
             "created_at": datetime.now(timezone.utc).isoformat(),
             "latency_trace_binding": "unsigned_failure_record_field",
             "latency_trace": latency.as_dict(),

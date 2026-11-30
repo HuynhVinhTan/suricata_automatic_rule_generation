@@ -8,6 +8,7 @@ import shutil
 import stat
 import subprocess
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -112,8 +113,9 @@ class AclMutation:
 class AclTransaction:
     """Records only this attempt's ACL mutations and reverses them safely."""
 
-    def __init__(self, *, runner=subprocess.run):
+    def __init__(self, *, runner=subprocess.run, deadline_monotonic=None):
         self.runner = runner
+        self.deadline_monotonic = deadline_monotonic
         self.mutations: list[AclMutation] = []
         self.rollback_attempted = False
         self.rolled_back = False
@@ -136,14 +138,17 @@ class AclTransaction:
                     _run_setfacl(
                         ["setfacl", "-x", mutation.selector, str(mutation.path)],
                         runner=self.runner, error_prefix="ACL rollback failed",
+                        deadline_monotonic=self.deadline_monotonic,
                     )
                 else:
                     _run_setfacl(
                         ["setfacl", "-m", mutation.previous_entry, str(mutation.path)],
                         runner=self.runner, error_prefix="ACL rollback failed",
+                        deadline_monotonic=self.deadline_monotonic,
                     )
                 if _existing_acl_entry(
                     mutation.path, mutation.selector, runner=self.runner,
+                    deadline_monotonic=self.deadline_monotonic,
                 ) != mutation.previous_entry:
                     raise PrivilegeSeparationError(
                         f"ACL rollback verification failed for {mutation.path}"
@@ -195,10 +200,17 @@ def lookup_service_account(
 
 def _run_setfacl(
     argv: list[str], *, runner=subprocess.run, error_prefix="ACL application failed",
+    deadline_monotonic=None,
 ) -> None:
+    timeout = 30.0
+    if deadline_monotonic is not None:
+        remaining = deadline_monotonic - time.monotonic()
+        if remaining <= 0:
+            raise PrivilegeSeparationError("attempt deadline expired before ACL operation")
+        timeout = min(timeout, remaining)
     try:
         result = runner(
-            argv, capture_output=True, text=True, timeout=30, check=False, shell=False,
+            argv, capture_output=True, text=True, timeout=timeout, check=False, shell=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise PrivilegeSeparationError(error_prefix) from exc
@@ -275,11 +287,19 @@ def _validate_acl_targets(paths: AttemptAccessPaths, username: str) -> None:
             raise PrivilegeSeparationError("ACL target is outside the current attempt")
 
 
-def _existing_acl_entry(path: Path, selector: str, *, runner=subprocess.run) -> str | None:
+def _existing_acl_entry(
+    path: Path, selector: str, *, runner=subprocess.run, deadline_monotonic=None,
+) -> str | None:
+    timeout = 30.0
+    if deadline_monotonic is not None:
+        remaining = deadline_monotonic - time.monotonic()
+        if remaining <= 0:
+            raise PrivilegeSeparationError("attempt deadline expired before ACL inspection")
+        timeout = min(timeout, remaining)
     try:
         result = runner(
             ["getfacl", "--absolute-names", "-cp", str(path)],
-            capture_output=True, text=True, timeout=30, check=False, shell=False,
+            capture_output=True, text=True, timeout=timeout, check=False, shell=False,
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise PrivilegeSeparationError("ACL inspection failed") from exc
@@ -293,21 +313,28 @@ def _existing_acl_entry(path: Path, selector: str, *, runner=subprocess.run) -> 
 
 def apply_attempt_acls(
     paths: AttemptAccessPaths, *, username: str = SERVICE_USER, runner=subprocess.run,
+    deadline_monotonic=None,
 ) -> AclTransaction:
     """Grant only the attempt files needed by the Suricata child."""
     _validate_acl_targets(paths, username)
-    transaction = AclTransaction(runner=runner)
+    transaction = AclTransaction(runner=runner, deadline_monotonic=deadline_monotonic)
     try:
         for permission, path in _access_specs(paths, username):
             if path == paths.active_rules and not path.exists():
                 continue
             selector = f"user:{username}"
-            previous = _existing_acl_entry(path, selector, runner=runner)
+            previous = _existing_acl_entry(
+                path, selector, runner=runner, deadline_monotonic=deadline_monotonic,
+            )
             _run_setfacl(
                 ["setfacl", "-m", f"{selector}:{permission}", str(path)], runner=runner,
+                deadline_monotonic=deadline_monotonic,
             )
             transaction.add(path, selector, previous)
-        verify_runtime_output_access(paths, username=username, runner=runner)
+        verify_runtime_output_access(
+            paths, username=username, runner=runner,
+            deadline_monotonic=deadline_monotonic,
+        )
     except PrivilegeSeparationError as exc:
         try:
             transaction.rollback()
@@ -330,12 +357,19 @@ def _acl_permissions(entry: str | None) -> str:
 
 def verify_runtime_output_access(
     paths: AttemptAccessPaths, *, username: str = SERVICE_USER, runner=subprocess.run,
+    deadline_monotonic=None,
 ) -> bool:
     """Prove each pre-created runtime output has effective service-account rw access."""
     selector = f"user:{username}"
     for output in paths.runtime_output_files:
-        entry = _existing_acl_entry(Path(output), selector, runner=runner)
-        mask = _existing_acl_entry(Path(output), "mask", runner=runner)
+        entry = _existing_acl_entry(
+            Path(output), selector, runner=runner,
+            deadline_monotonic=deadline_monotonic,
+        )
+        mask = _existing_acl_entry(
+            Path(output), "mask", runner=runner,
+            deadline_monotonic=deadline_monotonic,
+        )
         if not _acl_permissions(entry).startswith("rw") or (
             mask is not None and not _acl_permissions(mask).startswith("rw")
         ):
@@ -434,21 +468,28 @@ def prepare_runtime_output_files(configuration: dict, logs_dir: Path) -> tuple[P
 def remove_attempt_acls(
     paths: AttemptAccessPaths, *, username: str = SERVICE_USER, runner=subprocess.run,
     transaction: AclTransaction | None = None,
+    deadline_monotonic=None,
 ) -> None:
     """Remove only ACL entries previously scoped to this attempt."""
     if transaction is None:
         raise PrivilegeSeparationError("ACL transaction is required for cleanup")
+    if deadline_monotonic is not None:
+        transaction.deadline_monotonic = deadline_monotonic
     transaction.rollback()
 
 
 def atomic_replace_with_acl(
     path: Path, data: bytes, *, username: str = SERVICE_USER, runner=subprocess.run,
     transaction: AclTransaction | None = None,
+    deadline_monotonic=None,
 ) -> None:
     """Atomically replace active.rules, then restore the child's read ACL."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    previous = _existing_acl_entry(path, f"user:{username}", runner=runner) if path.exists() else None
+    previous = _existing_acl_entry(
+        path, f"user:{username}", runner=runner,
+        deadline_monotonic=deadline_monotonic,
+    ) if path.exists() else None
     fd, name = tempfile.mkstemp(prefix=".isolated-", dir=path.parent)
     try:
         with os.fdopen(fd, "wb") as output:
@@ -456,7 +497,10 @@ def atomic_replace_with_acl(
             output.flush()
             os.fsync(output.fileno())
         os.replace(name, path)
-        _run_setfacl(["setfacl", "-m", f"u:{username}:r--", str(path)], runner=runner)
+        _run_setfacl(
+            ["setfacl", "-m", f"u:{username}:r--", str(path)], runner=runner,
+            deadline_monotonic=deadline_monotonic,
+        )
         if transaction is not None:
             transaction.add(path, f"user:{username}", previous)
     finally:
@@ -465,11 +509,15 @@ def atomic_replace_with_acl(
 
 def apply_active_rules_acl(
     path: Path, *, username: str = SERVICE_USER, runner=subprocess.run,
+    deadline_monotonic=None,
 ) -> None:
     path = Path(path)
     if not path.is_file():
         raise PrivilegeSeparationError(f"active.rules is missing: {path}")
-    _run_setfacl(["setfacl", "-m", f"u:{username}:r--", str(path)], runner=runner)
+    _run_setfacl(
+        ["setfacl", "-m", f"u:{username}:r--", str(path)], runner=runner,
+        deadline_monotonic=deadline_monotonic,
+    )
 
 
 def ensure_root_owned_audit(path: Path) -> None:

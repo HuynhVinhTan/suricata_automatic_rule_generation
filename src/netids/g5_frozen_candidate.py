@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import re
 from datetime import datetime, timedelta, timezone
 
@@ -25,7 +26,7 @@ from netids.latency import validate_latency_trace
 FROZEN_CANDIDATE_SCHEMA = "g5_frozen_rst_candidate_v1"
 FROZEN_REPLAY_SCHEMA = "g5_frozen_rst_replay_attestation_v1"
 FROZEN_OWNER_SCHEMA = "g5_frozen_owner_authorization_v1"
-FROZEN_RUNTIME_SCHEMA = "g5_frozen_runtime_acceptance_v2"
+FROZEN_RUNTIME_SCHEMA = "g5_frozen_runtime_acceptance_v3"
 FROZEN_REPLAY_DOMAIN = "g5-frozen-replay-v1"
 FROZEN_OWNER_DOMAIN = "g5-frozen-owner-v1"
 FROZEN_RUNTIME_DOMAIN = "g5-frozen-runtime-v1"
@@ -352,8 +353,61 @@ def verify_frozen_runtime_result(candidate, replay, result, runtime_public_pem):
         except (TypeError, ValueError) as exc:
             raise FrozenCandidateError("runtime latency trace is invalid or not bound to candidate") from exc
     _require(_SHA.fullmatch(str(result.get("owner_authorization_sha256", ""))), "runtime owner authorization hash missing")
-    _require(type(result.get("elapsed_seconds")) in (int, float) and result["elapsed_seconds"] >= 0, "runtime elapsed time missing")
-    _require(result.get("max_runtime_seconds") == 300 and result["elapsed_seconds"] <= 300, "runtime deadline exceeded")
+    attempt_elapsed = result.get("attempt_elapsed_seconds")
+    activation_elapsed = result.get("activation_elapsed_seconds")
+    remaining_at_start = result.get("authorization_remaining_seconds_at_start")
+    _require(
+        type(attempt_elapsed) in (int, float) and math.isfinite(attempt_elapsed)
+        and attempt_elapsed >= 0,
+        "runtime attempt elapsed time missing",
+    )
+    _require(
+        type(activation_elapsed) in (int, float) and math.isfinite(activation_elapsed)
+        and 0 <= activation_elapsed <= 300,
+        "runtime activation window exceeded",
+    )
+    _require(
+        result.get("max_activation_seconds") == 300,
+        "runtime activation limit does not match Owner authorization",
+    )
+    _require(
+        type(remaining_at_start) in (int, float) and math.isfinite(remaining_at_start)
+        and remaining_at_start > 0 and attempt_elapsed <= remaining_at_start,
+        "runtime attempt exceeded signed authorization expiry",
+    )
+    _require(result.get("attempt_elapsed_clock") == "monotonic", "runtime attempt elapsed clock is not monotonic")
+    timestamps = {}
+    for field in (
+        "attempt_started_at", "activation_window_started_at",
+        "activation_window_ended_at", "authorization_expires_at",
+    ):
+        value = result.get(field)
+        _require(isinstance(value, str) and value, f"runtime {field} is missing")
+        try:
+            timestamps[field] = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise FrozenCandidateError(f"runtime {field} is invalid") from exc
+        _require(timestamps[field].tzinfo is not None, f"runtime {field} has no timezone")
+    _require(
+        timestamps["attempt_started_at"] < timestamps["authorization_expires_at"]
+        and timestamps["attempt_started_at"]
+        <= timestamps["activation_window_started_at"]
+        <= timestamps["activation_window_ended_at"]
+        and timestamps["activation_window_ended_at"] <= timestamps["authorization_expires_at"],
+        "runtime completed after signed authorization expiry",
+    )
+    signed_remaining = (
+        timestamps["authorization_expires_at"]
+        - timestamps["attempt_started_at"]
+    ).total_seconds()
+    _require(
+        abs(remaining_at_start - signed_remaining) <= 0.5,
+        "runtime authorization remaining time does not match signed expiry",
+    )
+    _require(
+        activation_elapsed <= attempt_elapsed,
+        "runtime activation elapsed time exceeds complete attempt duration",
+    )
     _require(result.get("deadline_enforced") is True, "runtime deadline was not enforced")
     _require(isinstance(result.get("probe_results"), list), "runtime probe results missing")
     expected = {probe["case"]: probe for probe in replay["probe_plan"]}

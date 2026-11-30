@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -42,6 +43,31 @@ def test_daemon_arguments_drop_only_suricata_child_privileges(tmp_path):
     assert "--user=suricata-g5" in arguments
     assert "--group=suricata-g5" in arguments
     assert "sudo" not in arguments
+
+
+def test_acl_command_timeout_is_bounded_by_outer_attempt_deadline():
+    calls = []
+
+    ps._run_setfacl(
+        ["setfacl", "-x", "user:suricata-g5", "/attempt/file"],
+        runner=lambda argv, **kwargs: calls.append(kwargs) or SimpleNamespace(returncode=0),
+        deadline_monotonic=time.monotonic() + 2.25,
+    )
+
+    assert 0 < calls[0]["timeout"] <= 2.25
+
+
+def test_acl_command_is_not_started_after_outer_attempt_deadline():
+    calls = []
+
+    with pytest.raises(ps.PrivilegeSeparationError, match="deadline"):
+        ps._run_setfacl(
+            ["setfacl", "-x", "user:suricata-g5", "/attempt/file"],
+            runner=lambda argv, **kwargs: calls.append(kwargs) or SimpleNamespace(returncode=0),
+            deadline_monotonic=0.0,
+        )
+
+    assert calls == []
 
 
 def test_proc_status_requires_all_real_uids_gids_and_rejects_root_supplementary_group():
