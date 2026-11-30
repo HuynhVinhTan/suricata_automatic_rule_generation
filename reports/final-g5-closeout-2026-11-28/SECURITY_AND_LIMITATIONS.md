@@ -1,32 +1,26 @@
-# Security and limitations
+# Bảo mật và giới hạn
 
-## Safety boundary followed
+## Kết quả cuối chiến dịch
 
-- No SSH, VM operation, Suricata command, packet replay, activation, rollback, signing, authorization, or nonce action was performed.
-- No private PEM or SSH key, passphrase, credential, owner authorization, or runtime secret was read, displayed, hashed, copied, or transferred.
-- Only candidate/replay evidence and public role-key files were read from the G5R2 signing package. The G5R4 directory was not opened for private authorization content.
-- No production Suricata configuration, rule file, service, timer, or capture/handoff service was changed.
-- No PCAP, model binary, or private VM evidence was added to the repository.
-- The original G5R4 attempt remains terminal FAILED. Its nonce is consumed and cannot be reused.
+Runtime acceptance **không đạt trong 24 giờ**. Một lần truy cập VM1 qua wrapper bắt buộc kết thúc với `Permission denied (publickey,password)`. Owner dừng chiến dịch. Trong closeout cuối, không có kết nối VM nào được thực hiện; không chạy Suricata, không replay, không activation, không rollback, không ký và không tạo authorization/nonce mới.
 
-## Observer correction
+Owner cung cấp các kết quả VM1/VM3: sáu PCAP hash, candidate/replay signatures, ba public role pins, runtime keypair match, model/calibration hashes, production baseline/service state và native Suricata 8.0.3 readiness. Chúng được đánh dấu Owner-supplied, không phải kết quả Codex truy cập VM. Readiness report hash là `3e2f456ecc74f1cec81a9f2f34cf331d4c1812c780105025f3c8ca8de37324c8`; bytes report không có để xác minh độc lập tại local.
 
-The observer requires flow tuples and flow IDs correlated to each exact frozen PCAP, candidate alerts tied to the expected flow, a post-replay stats delta, bounded monotonic deadlines, delayed-alert handling, and explicit outcomes. The effective isolated configuration now turns on the EVE `alert`, `flow`, and `stats` types and bounds TCP state timeouts to five seconds. These edits apply to generated isolated runtime configuration only. Production configuration and the candidate rule are unchanged.
+## Observer repair
 
-The correction has unit and offline regression coverage. It still needs a native Suricata 8.0.3 syntax check and evidence from the real PCAPs to establish that flow events arrive during the probe window. Do not treat the corrected source or synthetic tests as live readiness.
+Observer yêu cầu flow tuple và flow ID gắn với đúng PCAP, candidate alert trên flow tương ứng, stats delta và deadline đơn điệu. Cấu hình isolated bật EVE `alert`, `flow`, `stats` và giới hạn TCP timeout năm giây. G5R4 trước đây FAILED vì flow evidence được phát khi shutdown; sửa đổi có regression coverage và exact-head CI. Không có probe runtime mới để chứng minh flow events đến trong thời gian quan sát.
 
-## Evidence and provenance limits
+Owner-supplied native readiness xác nhận Suricata 8.0.3 native syntax/environment readiness. Nó không xác nhận startup-only smoke, live probe, candidate activation, rollback hoặc chữ ký runtime. Startup smoke và runtime chưa chạy do SSH authentication failure.
 
-- The candidate envelope, signed replay, public pins, recovered G4 artifacts, cohort plan, and local calibration configuration were verified in this session.
-- PCAP SHA256 values are bound by the verified signed replay attestation, but the six PCAP bytes were not re-read from VM1 in this session.
-- The expected model digest and size are known from the supplied evidence; VM3 model bytes were unavailable locally and were not substituted or retrained.
-- The calibration config is present locally and matches its digest. The raw calibration-decision evidence remains missing.
-- Baseline rules digest is bound in the candidate/comparison evidence; the original baseline rules bytes were not re-hashed locally.
-- G5R4 failure, EVE, log, diagnostics, and audit hashes are supplied historical references; their VM files were not accessible to verify here.
-- The accepted holdout is a six-session controlled-lab result only. It does not establish production accuracy, Hybrid equivalence, or generalization.
-- Existing repository reports identify CIC-IDS2017 adapter quality issues, unfinished CTU large-file audit, unavailable historical ET snapshot, and no continuous EVE-to-ML service.
-- Current production state, VM identity, storage, Suricata version, timers, and ELK availability were not checked in this session.
+## Giới hạn và nguồn evidence
 
-## Runtime authorization boundary
+- Owner reports all six frozen PCAP SHA256 values matched. PCAP bytes were not retrieved or rehashed locally.
+- Owner reports model digest `206dadafc8d6cd96e21d838a52211d9b06d4a6ec541ea5c9a9ae8a6724ffbf5d` and calibration digest `da3b310aa6d0492f80a7e00138bf922a4ae287e380f847327760c63f0217a7d9` matched. Model binary and raw calibration-decision data were not opened in closeout.
+- Owner reports production YAML SHA256 `6224bc7d0bc04d97c4282f54a71e0736341341aa82c530fe22aed3da28814d72`, rules SHA256 `30d7a02cd85f7f7544231a91008a20dedbb15ff0e11ca388ac07aa8d564bf36b`, and unchanged service state.
+- The six-session holdout is controlled laboratory evidence, not a production accuracy estimate.
+- Existing research limitations remain: CIC-IDS2017 source quality issues, incomplete largest CTU audit, unavailable historical Emerging Threats snapshot, and no continuous EVE-to-ML production service.
+- G5R4 is terminal FAILED. No retry or reuse of its attempt, authorization, or nonce is permitted.
 
-The Master Prompt explicitly says it is not authorization to activate a new candidate. Tasks 12-15 remain blocked until earlier readiness gates pass and the Owner separately approves the exact release, candidate, scope, deadline, rollback, and expected evidence. Any future attempt requires a new unused attempt namespace, a fresh authorization and nonce, and a one-shot procedure. Do not retry G5R4 or reuse its authorization.
+## Authorization and deployment boundary
+
+Candidate SID 9103005 remains review-only. No fresh Owner authorization was signed, no runtime attempt was created, and no production deployment occurred. PR #5 remains OPEN/DRAFT. Keep private keys, credentials, authorization files, raw private evidence, model binaries, and PCAPs out of the closeout commit.

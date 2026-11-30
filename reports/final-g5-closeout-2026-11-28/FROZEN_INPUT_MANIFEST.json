@@ -86,7 +86,12 @@
     "sha256": "dc63ceb3c36d040acc3bf8b3e7a4f3ae5710e672bb3a0d91de531eaf077d573f",
     "size_bytes": 3742,
     "verified": true,
-    "results": {"TP": 3, "FP": 0, "FN": 0, "TN": 3}
+    "results": {
+      "TP": 3,
+      "FP": 0,
+      "FN": 0,
+      "TN": 3
+    }
   },
   "baseline_comparison": {
     "path": "D:\\suricata-ai-project-worktrees\\feat-complete-suricata-ai-e2e\\.runtime-staging\\g5-baseline-sid9103005\\baseline-comparison.json",
@@ -110,12 +115,42 @@
     "reason": "VM3 access was not available; no substitute or retraining was performed"
   },
   "pcaps": [
-    {"case": "N1", "run_id": "capture-20261124T084151Z-3f1cd58c154c2528", "sha256": "58ad0bd5150c5fa7c56ea9c9531fda2e2240b84c0c1b0bc083bd0f311b5c4c0e", "bytes_verified_this_session": false},
-    {"case": "A1", "run_id": "capture-20261124T084302Z-5a0b32ad74afadb8", "sha256": "490016e1e33b07c10f4035eb0425d6e2427f814fd9da6ea9694dfd020c00b07e", "bytes_verified_this_session": false},
-    {"case": "N2", "run_id": "capture-20261124T084417Z-bd88394699af2c08", "sha256": "7af0d4524dec3c08c2bce4787cb329c568e3cac3e46e6d9e39e766814936dcdf", "bytes_verified_this_session": false},
-    {"case": "A2", "run_id": "capture-20261124T084647Z-127d1bad4c6ca17c", "sha256": "f089f8c93c0b31fedfc0a3f09b4f91bcbb9bc060c64ba475c79767fecd47c5c5", "bytes_verified_this_session": false},
-    {"case": "N3", "run_id": "capture-20261124T090352Z-287e0018439fa23a", "sha256": "85075147568ba52ebcae87c70727910d3839c22b34e56da976c843e25a8acf12", "bytes_verified_this_session": false},
-    {"case": "A3", "run_id": "capture-20261124T090513Z-2b3262e5b0271900", "sha256": "fd739e5f145a5608a2dc35c65749e86cd2f066c70211a6d0b943b7c08e7f9058", "bytes_verified_this_session": false}
+    {
+      "case": "N1",
+      "run_id": "capture-20261124T084151Z-3f1cd58c154c2528",
+      "sha256": "58ad0bd5150c5fa7c56ea9c9531fda2e2240b84c0c1b0bc083bd0f311b5c4c0e",
+      "bytes_verified_this_session": false
+    },
+    {
+      "case": "A1",
+      "run_id": "capture-20261124T084302Z-5a0b32ad74afadb8",
+      "sha256": "490016e1e33b07c10f4035eb0425d6e2427f814fd9da6ea9694dfd020c00b07e",
+      "bytes_verified_this_session": false
+    },
+    {
+      "case": "N2",
+      "run_id": "capture-20261124T084417Z-bd88394699af2c08",
+      "sha256": "7af0d4524dec3c08c2bce4787cb329c568e3cac3e46e6d9e39e766814936dcdf",
+      "bytes_verified_this_session": false
+    },
+    {
+      "case": "A2",
+      "run_id": "capture-20261124T084647Z-127d1bad4c6ca17c",
+      "sha256": "f089f8c93c0b31fedfc0a3f09b4f91bcbb9bc060c64ba475c79767fecd47c5c5",
+      "bytes_verified_this_session": false
+    },
+    {
+      "case": "N3",
+      "run_id": "capture-20261124T090352Z-287e0018439fa23a",
+      "sha256": "85075147568ba52ebcae87c70727910d3839c22b34e56da976c843e25a8acf12",
+      "bytes_verified_this_session": false
+    },
+    {
+      "case": "A3",
+      "run_id": "capture-20261124T090513Z-2b3262e5b0271900",
+      "sha256": "fd739e5f145a5608a2dc35c65749e86cd2f066c70211a6d0b943b7c08e7f9058",
+      "bytes_verified_this_session": false
+    }
   ],
   "historical_g5r4": {
     "verdict": "FAILED_TERMINAL",
@@ -126,5 +161,61 @@
     "suricata_log_sha256": "5e733e20c202882b4386a6bd546d7abefdae475ca8fe5d84e3ff71e24ae5008d",
     "historical_audit_records": 41,
     "historical_audit_sha256": "a26548cd6fc18f56527ef17028f325b83c3cfc8582b4fe51351f243bc37069e9"
+  },
+  "runtime_acceptance_campaign": {
+    "date": "2026-11-30",
+    "timebox_ended": true,
+    "runtime_source_commit": "36608fcdc354b6ee3113b51314ee02bd8dc5e57d",
+    "worktree": "D:\\suricata-ai-project-worktrees\\g5r4-observer-repair",
+    "wrapper_integrity": "PASS",
+    "wrapper_parser": "PASS",
+    "vm1_ssh": "Permission denied (publickey,password)",
+    "vm2_vm3_access": "NOT_ATTEMPTED_AFTER_VM1_FAILURE",
+    "native_readiness": "PASS_OWNER_SUPPLIED",
+    "native_readiness_report_sha256": "3e2f456ecc74f1cec81a9f2f34cf331d4c1812c780105025f3c8ca8de37324c8",
+    "startup_smoke": "NOT_RUN",
+    "owner_authorization": "NOT_CREATED",
+    "runtime_attempt": "NOT_CREATED",
+    "activation": "NOT_PERFORMED",
+    "rollback": "NOT_PERFORMED",
+    "fresh_runtime_signature": "NONE",
+    "runtime_acceptance": "NOT_ACHIEVED_WITHIN_24_HOURS",
+    "codex_direct_vm_access": "NO",
+    "live_pass_claimed": false
+  },
+  "owner_supplied_final_evidence": {
+    "provenance": "Owner-supplied VM1 and VM3 checks reported in final closeout instruction; Codex did not directly access the VMs or inspect raw VM evidence",
+    "candidate_signature": "PASS",
+    "replay_signature": "PASS",
+    "role_pins": "3_OF_3_PASS",
+    "runtime_public_private_keypair": "MATCH",
+    "model_sha256": "206dadafc8d6cd96e21d838a52211d9b06d4a6ec541ea5c9a9ae8a6724ffbf5d",
+    "model_hash": "MATCH",
+    "calibration_sha256": "da3b310aa6d0492f80a7e00138bf922a4ae287e380f847327760c63f0217a7d9",
+    "calibration_hash": "MATCH",
+    "six_pcap_sha256": "ALL_MATCH",
+    "native_suricata": "8.0.3_READINESS_PASS",
+    "native_readiness_report_sha256": "3e2f456ecc74f1cec81a9f2f34cf331d4c1812c780105025f3c8ca8de37324c8",
+    "production_yaml_sha256": "6224bc7d0bc04d97c4282f54a71e0736341341aa82c530fe22aed3da28814d72",
+    "production_rules_sha256": "30d7a02cd85f7f7544231a91008a20dedbb15ff0e11ca388ac07aa8d564bf36b",
+    "production_hashes": "MATCH_BASELINE",
+    "production_service_state": "UNCHANGED",
+    "vm1_ssh": "FAILED_PERMISSION_DENIED_PUBLICKEY_PASSWORD",
+    "startup_smoke": "NOT_RUN",
+    "runtime_acceptance": "NOT_ACHIEVED"
+  },
+  "local_closeout_qa": {
+    "pytest": "723 passed, 51 skipped",
+    "pytest_command": "PYTHONPATH=src python -m pytest -q",
+    "pytest_duration_seconds": 207.05,
+    "compileall": "PASS",
+    "compileall_command": "python -m compileall -q backend src scripts tests",
+    "diff_check": "PASS",
+    "json_manifest_validation": "PASS",
+    "csv_structure_validation": "PASS_22_ROWS_9_COLUMNS",
+    "markdown_link_validation": "PASS_GITHUB_RUN_AND_PR_LINKS",
+    "docx_visual_review": "PASS_4_PAGES",
+    "pptx_visual_review": "PASS_12_SLIDES",
+    "speaker_notes": "12_VIETNAMESE_NOTES"
   }
 }

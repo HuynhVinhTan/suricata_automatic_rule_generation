@@ -12,6 +12,7 @@ hybrid_decision_only,Narrow legacy RST/Hybrid decision call,lineage-new-generate
 candidate_generation,Rule generation and artifact write,lineage-new-generated-20261112-04 report,lineage-new-generated-20261112-04,Within-process monotonic stage,ms,MEASURED_HISTORICAL,1,7.559
 candidate_validation,Local artifact and hash validation,lineage-new-generated-20261112-04 report,lineage-new-generated-20261112-04,Within-process monotonic stage,ms,MEASURED_HISTORICAL,1,0.187
 suricata_syntax,Native Suricata syntax verification,Historical syntax report,NOT_AVAILABLE,Duration not retained in accessible report,ms,NOT_MEASURED,0,NOT_MEASURED
+native_readiness_status,Non-live Suricata 8.0.3 readiness status,Owner-supplied readiness report,NOT_TIMED,Validation outcome only,validation_result,PASS_OWNER_SUPPLIED,1,Report SHA256 3e2f456ecc74f1cec81a9f2f34cf331d4c1812c780105025f3c8ca8de37324c8; duration not supplied
 owner_approval_wait,Human review interval,No fresh authorization,NOT_AVAILABLE,Human time separate from automated latency,seconds,NOT_MEASURED,0,NOT_MEASURED
 runtime_startup,Suricata isolated child startup and privilege drop,G5R4 diagnostics referenced in frozen manifest,G5R4 terminal failed,Raw diagnostics unavailable locally,ms,NOT_MEASURED,0,NOT_MEASURED
 active_probes,Per-case loopback replay and probe observation,G5R4 runtime evidence referenced in frozen manifest,G5R4 terminal failed,Raw per-probe trace unavailable locally,ms,NOT_MEASURED,0,NOT_MEASURED

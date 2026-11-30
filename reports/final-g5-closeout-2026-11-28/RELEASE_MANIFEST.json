@@ -410,5 +410,38 @@
   },
   "reproduction_command": "git archive --format=tar --prefix=suricata-ai-g5-runtime-67a4edd/ --output=reports/releases/suricata-ai-g5-runtime-67a4edd.tar 67a4edd9e70bd2de68ca2236e14174a43053f3aa pyproject.toml src/netids scripts/operate_frozen_rst_once.py scripts/operate_isolated_once.py scripts/validate_g5_native_readiness.py scripts/validate_g5_startup_readiness.py",
   "readiness_instructions": "docs/g5-native-readiness-procedure-2026-11-25.md; generated effective config includes the corrected isolated observer settings; run only with Owner-operated VM1 procedure",
-  "deployment": "NOT_PERFORMED"
+  "deployment": "NOT_PERFORMED",
+  "latest_acceptance_campaign": {
+    "date": "2026-11-30",
+    "required_runtime_source_commit": "36608fcdc354b6ee3113b51314ee02bd8dc5e57d",
+    "runtime_archive_status": "NOT_BUILT_AFTER_OWNER_STOP",
+    "vm1_deployment": "NOT_PERFORMED",
+    "blocker": "Owner ended campaign after required VM1 wrapper returned Permission denied (publickey,password)",
+    "owner_supplied_native_readiness": "PASS_SURICATA_8.0.3",
+    "native_readiness_report_sha256": "3e2f456ecc74f1cec81a9f2f34cf331d4c1812c780105025f3c8ca8de37324c8",
+    "startup_smoke": "NOT_RUN",
+    "fresh_authorization": "NOT_CREATED",
+    "runtime_attempt": "NOT_CREATED",
+    "activation": "NOT_PERFORMED",
+    "rollback": "NOT_PERFORMED",
+    "runtime_acceptance": "NOT_ACHIEVED_WITHIN_24_HOURS",
+    "previous_67a4edd_archive_preserved": true,
+    "exact_head_ci_run": 46088096651,
+    "exact_head_ci_conclusion": "success",
+    "exact_head_ci_jobs": {
+      "unit-handoff": "success",
+      "capture-boundary": "success",
+      "dataset-and-lifecycle": "success"
+    },
+    "pr_state": "OPEN",
+    "pr_draft": true,
+    "local_qa": {
+      "pytest": "723 passed, 51 skipped",
+      "compileall": "PASS",
+      "diff_check": "PASS",
+      "docx": "FINAL_SURICATA_AI_IDS_REPORT.docx",
+      "pptx": "FINAL_SURICATA_AI_IDS_DEFENSE.pptx",
+      "offline_demo": "FINAL_OFFLINE_DEMO_RUNBOOK.md"
+    }
+  }
 }

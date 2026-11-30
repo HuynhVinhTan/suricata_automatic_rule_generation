@@ -1,105 +1,105 @@
-# Suricata AI IDS defense slide content
+# Nội dung bảo vệ Suricata AI IDS
 
-Ten main slides for a ten-minute presentation, with an opening and closing slide outside the ten-slide count. Timing includes brief transitions. Speaker notes are included under each slide.
+## Slide mở đầu — Suricata AI IDS
 
-## Opening slide — Review-only AI IDS for Suricata
+**Phụ đề:** Phân tích bất thường có provenance và rule chỉ dành cho review
 
-**Subtitle:** Evidence-bounded anomaly analysis, protocol verification, and safe rule review
+**Ghi chú nói (0:20):** Giới thiệu hệ thống như một nguyên mẫu nghiên cứu trong phòng lab. Ngay từ đầu nói rõ runtime acceptance cuối không đạt. Bài trình bày dùng evidence ngoại tuyến và kết quả do Owner cung cấp, không có demo live.
 
-**Speaker note:** Introduce the project as a controlled research prototype. State up front that a live G5 activation has not been accepted and that the final demo uses preserved evidence unless a separately approved live path is ready.
+## Slide 1 — Vấn đề nghiên cứu
 
-## Slide 1 — Research problem
+- Chữ ký Suricata khớp hành vi đã biết và dễ kiểm tra.
+- Tấn công biến thể có thể không khớp rule hiện có.
+- ML mở rộng tín hiệu nhưng có false positive và cần giải thích.
+- Mục tiêu là hỗ trợ reviewer bằng giao thức và provenance.
 
-- Static signatures can miss behavior that depends on multiple events over time.
-- ML alerts alone are hard to explain and can flag legitimate traffic.
-- The project tests whether protocol evidence and frozen model output can support better human review.
+**Ghi chú nói (0:50):** Không nói chữ ký vô dụng. Signature là lớp phát hiện rõ ràng khi mẫu đã được biết. ML có thể xếp hạng luồng đáng xem, nhưng kết quả mô hình không đủ để tự phát hành rule. Dự án ghép model với dấu hiệu SYN/RST và giới hạn quyền triển khai.
 
-**Speaker note (0:55):** Explain the tradeoff between fast signature matching and context-rich behavior analysis. This project keeps the ML and protocol evidence visible rather than claiming that one signature represents the complete Hybrid decision.
+## Slide 2 — Mục tiêu và phạm vi
 
-## Slide 2 — Objectives and scope
+- Nghiên cứu luồng dữ liệu từ PCAP/EVE tới evidence và rule candidate.
+- Giữ model, threshold, PCAP và rule candidate đã freeze.
+- Tách offline holdout, readiness, startup smoke và runtime acceptance.
+- Không triển khai tự động vào production.
 
-- Preserve capture, handoff, analysis, and review provenance.
-- Evaluate Attack and challenging Normal sessions separately.
-- Generate review-only Suricata candidates with human approval gates.
-- Keep production changes outside the research acceptance path.
+**Ghi chú nói (0:50):** Phạm vi bảo vệ là đánh giá một workflow nghiên cứu có ràng buộc, không phải tuyên bố sản phẩm thương mại. Native readiness chỉ kiểm tra cấu hình và môi trường. Startup smoke và runtime activation là các bước khác; chúng đã không diễn ra trong campaign cuối.
 
-**Speaker note (0:55):** Scope is bounded to a laboratory. Dataset audits and historical rule comparisons retain known limitations; a missing historical Emerging Threats snapshot is not reconstructed.
+## Slide 3 — Kiến trúc ba VM
 
-## Slide 3 — Three-VM architecture
+- VM1: Suricata và production monitoring.
+- VM2: nguồn/lab traffic và handoff theo kịch bản được duyệt.
+- VM3: worker, model, provenance và ELK review.
+- Production monitoring tách khỏi isolated candidate runtime.
 
-- VM1: Suricata sensor, PCAP capture, isolated candidate validation.
-- VM2: controlled lab traffic source; enabled only for an approved demonstration.
-- VM3: feature extraction, frozen inference, Hybrid review, ledger, and ELK.
-- Separate production EVE-to-ELK visibility from experimental EVE-to-ML analysis.
+**Ghi chú nói (0:55):** Dùng sơ đồ editable: VM1 ở trái, VM2 giữa, VM3 bên phải. Mũi tên thể hiện luồng PCAP/evidence trong kiến trúc nghiên cứu. Việc trình bày sơ đồ không chứng minh kết nối hiện tại. Trong final closeout, Codex không kết nối VM; Owner cung cấp các kết quả integrity từ VM1 và VM3.
 
-**Speaker note (1:00):** Walk from controlled traffic to collection, handoff, analysis, and review. Clarify that historical ELK correlation exists, but continuous EVE-driven ML inference is not implemented.
+## Slide 4 — Dữ liệu và tiền xử lý
 
-## Slide 4 — Data collection and processing
+- Cohort freeze gồm ba phiên Attack và ba phiên Normal.
+- Mỗi PCAP có case identity và SHA256 riêng.
+- Không thay, tạo lại hoặc relabel PCAP.
+- Dataset audit ghi nhận giới hạn chất lượng UNSW, CIC và CTU.
 
-- Capture metadata records the source and integrity checks.
-- Sealed PCAPs move through a hash-verified handoff.
-- Worker outputs retain run identity, feature lineage, and review status.
-- Raw PCAPs and private evidence stay outside Git.
+**Ghi chú nói (0:55):** Cho xem bảng sáu case và digest trong manifest, không mở nội dung packet. Owner báo sáu hash trên VM đã khớp. Cohort rất nhỏ nên chỉ hỗ trợ kiểm tra bounded, không dùng để suy rộng ra mạng production. Các vấn đề dataset lớn hơn vẫn được báo cáo.
 
-**Speaker note (1:00):** Show the evidence index and one sanitized manifest. Do not display raw payloads, private evidence, keys, or credentials.
+## Slide 5 — Mô hình ML
 
-## Slide 5 — AI and protocol features
+- Isolation Forest và NumPy Autoencoder được freeze.
+- Model SHA256: `206dadafc8d6cd96e21d838a52211d9b06d4a6ec541ea5c9a9ae8a6724ffbf5d`.
+- Calibration SHA256: `da3b310aa6d0492f80a7e00138bf922a4ae287e380f847327760c63f0217a7d9`.
+- Không retrain hoặc đổi threshold trong closeout.
 
-- Frozen IF/AE anomaly model and calibration provenance.
-- SYN-window and RST/handshake evidence support protocol interpretation.
-- Feature extraction and inference are measured as distinct pipeline stages.
-- The current frozen IF/AE evaluation did not separate the Normal sessions.
+**Ghi chú nói (0:55):** Owner báo model và calibration hash trên VM khớp giá trị freeze. Không có binary model trong demo và không tải hoặc nạp model. Standalone IF/AE trên cohort cho TP=3, FP=3, FN=0, TN=0, vì vậy model consensus một mình chưa đủ phân tách Normal.
 
-**Speaker note (1:00):** Cite the model digest from the signed manifest but explain the binary was not re-hashed in this closeout session. Historical metrics report IF/AE TP=3, FP=3, FN=0, TN=0 on the bounded holdout.
+## Slide 6 — Phát hiện Hybrid
 
-## Slide 6 — Hybrid verification
+| Phương pháp | TP | FP | FN | TN |
+|---|---:|---:|---:|---:|
+| IF/AE consensus | 3 | 3 | 0 | 0 |
+| Hybrid evidence | 3 | 0 | 0 | 3 |
 
-- Combine model output with unique-port, RST/RST-ACK, and handshake evidence.
-- Preserve per-event provenance and replay controls.
-- The bounded historical Hybrid result was TP=3, FP=0, FN=0, TN=3.
-- This is a small laboratory result, not production accuracy.
+Hybrid đối chiếu model với unique destination ports, RST/RST-ACK và handshake evidence.
 
-**Speaker note (1:00):** Explain why the Hybrid layer remains review-only and why the sample size and environment prevent broad claims.
+**Ghi chú nói (0:55):** Đây là số liệu của sáu session freeze. Hybrid giảm false positives trong cohort này. Không gọi đó là production accuracy và không khẳng định một cohort nhỏ chứng minh tổng quát hóa. Phân biệt Hybrid Python decision với Suricata candidate SID, vốn chỉ là một phần của lifecycle.
 
-## Slide 7 — Candidate generation and human review
+## Slide 7 — Sinh rule candidate
 
-- Candidate SID 9103005 is tied to a frozen six-case evidence set.
-- Candidate ID: `bfd6891a14dd3e648737e0a43d20f602d160085cefc92aa5f7fcfa8d32e0f1f6`.
-- Replay attestation and independent public role pins verify.
-- Candidate state remains `approved=false`, `deployable=false`, `deployed=false`.
+- SID 9103005; candidate ID `bfd6891a14dd3e648737e0a43d20f602d160085cefc92aa5f7fcfa8d32e0f1f6`.
+- Replay attestation gắn với cohort và rule.
+- Candidate chỉ để review: `approved=false`, `deployable=false`, `deployed=false`.
+- Cần chữ ký Owner mới trước một runtime attempt.
 
-**Speaker note (1:00):** Explain the separate Owner decision gate. The signed replay proves the historical replay envelope only; it is not a live activation authorization.
+**Ghi chú nói (0:55):** Pipeline lưu rule, hash và nguồn evidence tách khỏi production rules. Các role key được pin. Owner báo candidate/replay signatures và ba role pins qua kiểm tra. Không có authorization mới được ký trong campaign cuối.
 
-## Slide 8 — Frozen experimental results
+## Slide 8 — Kết quả thí nghiệm
 
-- Three Attack sessions and three Normal sessions.
-- Native holdout report: TP=3, FP=0, FN=0, TN=3.
-- Baseline and candidate evidence are hash-bound.
-- No result is claimed for unseen production traffic.
+- Hybrid: TP=3, FP=0, FN=0, TN=3.
+- IF/AE: TP=3, FP=3, FN=0, TN=0.
+- Full offline suite trong closeout: 723 passed, 51 skipped. Compileall và diff check đều PASS.
+- GitHub CI exact HEAD: 3/3 jobs thành công.
 
-**Speaker note (1:00):** Show the manifest and candidate-verifier output. Distinguish the recovered G4 holdout from the later failed G5R4 runtime attempt.
+**Ghi chú nói (0:55):** Phân loại riêng từng nguồn. Kết quả holdout là offline evidence; test suite là kiểm thử code; CI là build/test trên GitHub. Không mục nào trong số đó thay thế activation và rollback runtime.
 
-## Slide 9 — Runtime safety and latency
+## Slide 9 — Bảo mật, readiness và rollback
 
-- G5R4 is terminal FAILED; preserve its evidence and consumed nonce.
-- Observer now requires per-probe tuple/flow correlation, candidate alert correlation, stats liveness, and bounded windows.
-- The effective isolated config enables EVE flow events and five-second TCP timeouts.
-- Native VM1 readiness and new activation/rollback remain unverified.
-- Historical pipeline latency is reported separately from NOT_MEASURED runtime stages.
+- Owner báo native Suricata 8.0.3 readiness PASS.
+- Report SHA256: `3e2f456ecc74f1cec81a9f2f34cf331d4c1812c780105025f3c8ca8de37324c8`.
+- Owner báo production hashes và service state không đổi.
+- Không authorization mới, runtime attempt, activation hay rollback.
 
-**Speaker note (1:00):** Be direct about the failure and the repair. Unit tests are not a live Suricata test. Do not describe historical replay as successful activation.
+**Ghi chú nói (0:55):** Ghi rõ readiness là Owner-supplied và Codex không tải report bytes để xác minh. Native syntax/environment readiness khác startup smoke. G5R4 lịch sử vẫn FAILED. Observer sửa EVE flow/stats và timeout nhưng chưa có in-window runtime probes mới.
 
-## Slide 10 — Demonstration and conclusion
+## Slide 10 — Demo ngoại tuyến và kết luận
 
-- Fallback: show the verified frozen manifest, signed replay verification, regression tests, and historical failure boundary.
-- Optional live view only after Owner approval and independent VM readiness.
-- Main result: reproducible review evidence and safe candidate lifecycle code.
-- Main limitation: no accepted live G5 activation or complete end-to-end runtime trace.
+- Demo gồm manifest, cohort, metrics, model digest, readiness summary, CI và G5R4 evidence.
+- VM1 SSH trả `Permission denied (publickey,password)`.
+- Startup smoke và runtime acceptance không chạy.
+- `RUNTIME_ACCEPTANCE_NOT_ACHIEVED_WITHIN_24_HOURS=TRUE`.
 
-**Speaker note (1:00):** End with the measured scope and what remains before operational acceptance. Ask for questions without claiming project-wide acceptance.
+**Ghi chú nói (0:55):** Kết thúc bằng trạng thái trung thực: report và offline demo đã sẵn sàng, project acceptance vẫn false. Sơ đồ là minh họa editable, không phải screenshot live. Không claim successful runtime, fresh rollback, hay production deployment.
 
-## Closing slide — Questions
+## Slide kết — Kết luận cuối
 
-**Message:** Review-only laboratory evidence; production deployment not claimed.
+**Runtime acceptance chưa đạt. Candidate SID 9103005 vẫn review-only. PR #5 giữ OPEN/DRAFT.**
 
-**Speaker note:** Keep the evidence index open as the source for follow-up questions.
+**Ghi chú nói (0:20):** Mời hội đồng xem ma trận acceptance và giới hạn evidence. Không đề nghị chạy lại VM hoặc tạo authorization mới.

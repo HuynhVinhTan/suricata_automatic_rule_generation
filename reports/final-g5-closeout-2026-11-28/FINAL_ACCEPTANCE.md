@@ -1,76 +1,78 @@
-# Final G5 acceptance and defense closeout
+# Final project acceptance and defense closeout
 
-## Decision
+## Final decision
 
-The frozen candidate inputs and signed replay package verify locally, and the probe observer has a scoped offline correction with passing tests. Runtime acceptance remains blocked: the VM-side PCAP/model bytes, native Suricata readiness, a fresh Owner authorization, and a new isolated run were not available or authorized in this session. The candidate remains review-only. No production activation is claimed.
+**RUNTIME_ACCEPTANCE_NOT_ACHIEVED_WITHIN_24_HOURS=TRUE.** The Owner ended the runtime campaign after the required VM1 SSH wrapper returned `Permission denied (publickey,password)`. No further VM operations occurred. The native Suricata 8.0.3 readiness result in this report is Owner-supplied evidence and is not a live candidate activation or runtime acceptance result.
 
-PR #5 remains OPEN/DRAFT. The source correction is committed as `67a4edd9e70bd2de68ca2236e14174a43053f3aa`; exact-head CI run `46087222282` passed all three jobs. The source-only runtime archive is `reports/releases/suricata-ai-g5-runtime-67a4edd.tar`, SHA256 `95b8d00e842a47c08ca28be368850afa9f8b42f6510dedf5e298fe3b32978c9f`, size 768,000 bytes. The package manifest identifies that reviewed runtime source revision. A later documentation-only closeout revision may change repository HEAD without changing the package source identity.
+The Owner reports that frozen evidence checks, VM1/VM3 integrity checks, candidate and replay signature checks, the three public role pins, runtime keypair match, model and calibration hashes, six PCAP hashes, production baselines, service-state comparison, and native readiness all passed. The supplied native readiness report SHA256 is `3e2f456ecc74f1cec81a9f2f34cf331d4c1812c780105025f3c8ca8de37324c8`. Codex did not directly access the VMs; these results are identified as Owner-supplied in the evidence index and manifests.
 
-## Verified results
+No fresh Owner authorization was signed. No runtime attempt was created by this closeout, and no candidate activation, runtime rollback, post-rollback probe, or fresh runtime acceptance signature exists. G5R4 remains historically FAILED. SID 9103005 remains review-only and undeployed. PR #5 remains OPEN/DRAFT. No production deployment is claimed.
 
-- Frozen SID 9103005 candidate ID: `bfd6891a14dd3e648737e0a43d20f602d160085cefc92aa5f7fcfa8d32e0f1f6`.
-- Candidate JSON SHA256: `5a2c3e2b6c65eb056b08d047a897690eaef252c4715f5f94952c630a7eac8161`.
-- Replay attestation SHA256: `73a81eb8ef2c99a324ce1f720125d8b1f12eef50c0cd6b390efc5defc78f4989`; signature and pinned public role keys verified.
-- Frozen evidence verifier: PASS; the six-case native holdout reports TP=3, FP=0, FN=0, TN=3. This is frozen historical offline evidence, not a live G5 result.
-- Local calibration configuration SHA256: `da3b310aa6d0492f80a7e00138bf922a4ae287e380f847327760c63f0217a7d9`, matching its frozen digest. The raw calibration-decision artifact remains unrecovered.
-- Observer correction: effective isolated configuration now guarantees EVE `alert`, `flow`, and `stats` event types and sets TCP state timeouts to five seconds. Production configuration is not modified.
-- Focused suite: 17 passed. Full suite: 723 passed, 51 skipped. Compileall and `git diff --check` passed.
+## Evidence classes
 
-## System, method, and results
+- **Owner-supplied VM1/VM3 evidence:** six signed PCAP hashes, candidate and replay signature verification, three role pins, runtime keypair match, model and calibration hashes, production YAML/rules hashes, unchanged production service state, and Suricata 8.0.3 native readiness report hash. Codex did not independently access the VMs or original readiness report bytes.
+- **Local offline evidence:** earlier verified candidate/replay artifacts, repository tests, observer regression coverage, and this closeout's local test/compile/document QA. These do not establish live runtime acceptance.
+- **GitHub CI:** exact source HEAD `36608fcdc354b6ee3113b51314ee02bd8dc5e57d`, run `46088096651`, conclusion `success`; jobs `unit-handoff`, `capture-boundary`, and `dataset-and-lifecycle` all succeeded.
+- **Native readiness:** Owner reports a passing non-live Suricata 8.0.3 readiness result with SHA256 above. It verifies syntax and environment readiness; it does not prove startup smoke, traffic observation, activation, rollback, or runtime signature.
+- **Actual runtime acceptance:** not achieved. The required SSH authentication failure prevented startup smoke and runtime execution.
 
-The research system has three roles. VM1 runs Suricata and captures/seals traffic; VM2 generates controlled lab traffic when approved; VM3 receives PCAPs, extracts features, runs frozen IF/AE inference and Hybrid review, records provenance, and exposes selected summaries through ELK. Production Suricata EVE-to-ELK visibility and experimental EVE-to-ML processing are separate paths. Continuous EVE-driven ML inference is not implemented.
+## Frozen candidate and cohort
 
-The analysis combines frozen model output with SYN/RST protocol evidence, destination-port diversity, and handshake observations. The available six-session report shows IF/AE consensus TP=3, FP=3, FN=0, TN=0, while the bounded Python Hybrid result is TP=3, FP=0, FN=0, TN=3. The G4 frozen SID 9103005 native holdout also reports 3 Attack true positives and 3 Normal true negatives. These small lab results do not estimate production accuracy.
+- Candidate SID: `9103005`
+- Candidate ID: `bfd6891a14dd3e648737e0a43d20f602d160085cefc92aa5f7fcfa8d32e0f1f6`
+- Candidate JSON SHA256: `5a2c3e2b6c65eb056b08d047a897690eaef252c4715f5f94952c630a7eac8161`
+- Replay attestation SHA256: `73a81eb8ef2c99a324ce1f720125d8b1f12eef50c0cd6b390efc5defc78f4989`
 
-The signed candidate binds SID 9103005, its canonical rule and complete rule file, freeze and cohort hashes, baseline evidence, and the six case identities. Candidate and replay signatures verify against pinned public roles. The candidate remains unapproved and undeployed. The baseline comparison is a new copied ruleset result; it does not recreate the historical Emerging Threats snapshot.
+The signed six-case holdout reports TP=3, FP=0, FN=0, TN=3 for the bounded Hybrid decision. The standalone IF/AE consensus reports TP=3, FP=3, FN=0, TN=0. The six-session lab cohort does not estimate production performance or generalization. The Owner reports that all six exact PCAP hashes matched on the VMs; the expected values and case labels remain in `FROZEN_INPUT_MANIFEST.json`.
 
-G5R4 is a separate terminal failed runtime attempt. Its reported flow records were emitted at shutdown, and no active Attack probe completed. The current observer requires each exact PCAP flow tuple and flow ID, a post-replay counter delta, candidate alert correlation, and a bounded observation period. The offline correction enables EVE flow records and short TCP flow timeouts in generated isolated configuration. Current native readiness, fresh in-window probe evidence, activation, rollback, and signed acceptance are not available.
+## Runtime and safety status
 
-The available latency measurements cover historical feature extraction, inference, a narrow legacy Hybrid decision call, candidate generation, local artifact validation, and same-host EVE-to-ledger processing. Capture through handoff, a complete current worker trace, owner approval, isolated activation, rollback, and post-rollback probes are either missing or `NOT_MEASURED`; see the stage table.
+The historical G5R4 attempt remains terminal FAILED. Its failure evidence attributes the observer gap to flow records emitted at shutdown rather than during the live probe window; no active Attack probe completed. The source observer repair enables EVE alert, flow, and stats events, bounds TCP state timeout to five seconds, and correlates expected flow tuples and IDs with each probe. Local regression tests and exact-head CI cover the code change. They do not replace new live probe evidence.
 
-## Safety, limitations, and conclusion
+The Owner-supplied native readiness result passed Suricata 8.0.3 checks. The later startup-only smoke did not run because VM1 SSH authentication failed. The isolated runtime operator, fresh owner authorization, exact one-shot attempt, mandatory rollback, six post-rollback probes, audit continuity check, and independent signature verification therefore remain unperformed.
 
-This closeout did not contact a VM or perform runtime, authorization, replay, signing, or nonce work. The only implementation change alters generated isolated configuration; it does not edit production rules/configuration, the frozen candidate, model, threshold, PCAP, or historical evidence. No private key material was read or hashed. Historical G5R4 remains FAILED, its nonce remains consumed, and no retry is authorized.
+The Owner reports production YAML SHA256 `6224bc7d0bc04d97c4282f54a71e0736341341aa82c530fe22aed3da28814d72` and rules SHA256 `30d7a02cd85f7f7544231a91008a20dedbb15ff0e11ca388ac07aa8d564bf36b` matched their baselines and production service state remained unchanged. These are Owner-supplied VM findings, not checks made by Codex.
 
-Research limitations include the small holdout, standalone IF/AE false positives, incomplete large-file CTU audit, CIC-IDS2017 quality issues, unavailable historical Emerging Threats snapshot, unverified local model bytes, and the absence of continuous EVE-to-ML inference. The original thesis/approval document was not present for this audit. These gaps prevent full project acceptance.
+## Local verification and CI
 
-The defensible conclusion is that the repository contains reproducible review-only candidate and lifecycle code with verified frozen holdout evidence and a newly tested observer correction. It is not ready to claim live G5 runtime acceptance or production deployment. The evidence package and fallback defense content are prepared for Owner review.
+- Final local full offline rerun: 723 passed, 51 skipped in 207.05 seconds using `PYTHONPATH=src python -m pytest -q`.
+- `python -m compileall -q backend src scripts tests`: PASS. `git diff --check`: PASS after closeout whitespace cleanup.
+- Exact-head GitHub Actions: run `46088096651`, commit `36608fcdc354b6ee3113b51314ee02bd8dc5e57d`, all three jobs succeeded.
+- PR #5: OPEN and DRAFT at final verification.
 
-## Acceptance matrix
+## 19-task acceptance matrix
 
-| Task | Status | Evidence and command | Limitation |
-|---|---|---|---|
-| 01 Baseline and source audit | BLOCKED | Frozen verifier passed with recovered G4 artifacts; candidate/replay signature and key pins verified; source commit `c3aaa982fcb2d38b71d51ac9ae2af8a41b3e1dad` is an ancestor of the reviewed source | Six PCAP bytes, model bytes, baseline rules bytes, fresh owner authorization, and VM-side historical artifacts were not independently re-hashed here |
-| 02 Real-input probe-observation contract | BLOCKED | `tests/test_g5_probe_observer_hardening.py`, `tests/test_g5_native_readiness.py`; 17 focused tests passed | No native Suricata 8.0.3 `-T` or real-PCAP in-window observer validation; historical flow events were emitted at shutdown |
-| 03 Previously accepted group | PASS* | Prior code/offline acceptance stated in Owner prompt | Original task label and evidence were not supplied for revalidation |
-| 04 Previously accepted group | PASS* | Prior code/offline acceptance stated in Owner prompt | Original task label and evidence were not supplied for revalidation |
-| 05 Previously accepted group | PASS* | Prior code/offline acceptance stated in Owner prompt | Original task label and evidence were not supplied for revalidation |
-| 06 Previously accepted group | PASS* | Prior code/offline acceptance stated in Owner prompt | Original task label and evidence were not supplied for revalidation |
-| 07 Previously accepted group | PASS* | Prior code/offline acceptance stated in Owner prompt | Original task label and evidence were not supplied for revalidation |
-| 08 Immutable-input/security audit | BLOCKED | Exact local hashes and signatures are indexed in `FROZEN_INPUT_MANIFEST.json`; working-tree source change is isolated to observer configuration and test | VM before/after hashes and complete evidence ledger continuity were unavailable |
-| 09 Previously accepted group | PASS* | Prior code/offline acceptance stated in Owner prompt | Original task label and evidence were not supplied for revalidation |
-| 10 Immutable release package | PASS | `RELEASE_MANIFEST.json` records package hash, source revision, file list, dependencies, and reproduction instructions | Local package preparation only; no VM copy or deployment |
-| 11 VM1 deployment and readiness | BLOCKED | Owner-operated readiness procedure remains in `docs/g5-native-readiness-procedure-2026-11-25.md` | No authenticated VM session, native `-T`, or verified VM identity/storage/timer state in this session |
-| 12 Fresh attempt and Owner authorization | BLOCKED | No new authorization or nonce created | Requires a separate explicit Owner decision |
-| 13 Active verification | BLOCKED | No activation performed | Requires Task 11 readiness and fresh authorization |
-| 14 Mandatory rollback | BLOCKED | No new attempt performed | No rollback evidence may be inferred from historical G5R4 |
-| 15 Signed evidence and safety acceptance | BLOCKED | Historical G5R4 remains terminal FAILED | No fresh signed runtime evidence or verified audit continuation |
-| 16 G6 latency | PASS | `G6_LATENCY_REPORT.md` and `G6_LATENCY_TABLE.csv` separate measured historical pipeline stages from NOT_MEASURED stages | No complete current G5 T0–T11 trace; no new runtime timing |
-| 17 Requirements and research scope audit | BLOCKED | `REQUIREMENTS_TRACEABILITY.md` maps repository evidence, datasets, model, evaluation, lifecycle, production safety, and ELK | Original thesis/research approval document was not present in the authorized workspace |
-| 18 Final report and evidence index | PASS | This closeout set and `EVIDENCE_INDEX.md`; older Word reports are preserved unchanged | The Word authoring runtime was unavailable, so a separate `.docx` was not produced |
-| 19 Defense slides and demonstration | BLOCKED | `DEFENSE_SLIDE_CONTENT.md`, `DEMO_RUNBOOK.md`, and `DEFENSE_QA.md` are prepared for a fallback evidence demo | Live VM/ELK walkthrough and screenshots were not validated; no live runtime acceptance is claimed |
-
-`PASS*` means the Owner’s master prompt reports prior code/offline acceptance; the original task names and evidence were not independently reconstructed in this run.
+| # | Task | Status | Evidence and boundary |
+|---:|---|---|---|
+| 1 | Verify exact worktree, branch, source HEAD, and remotes | PASS | Exact worktree and HEAD; local branch `codex/g5r4-observer-repair` tracks `origin/feat/complete-suricata-ai-e2e`. |
+| 2 | Verify VM wrapper integrity | PASS | All three supplied wrapper hashes matched and PowerShell parsing reported zero errors. |
+| 3 | Verify VM identities through wrappers | BLOCKED | VM1 authentication failed. No further VM connections were made. |
+| 4 | Verify frozen candidate and replay signatures | PASS, OWNER-SUPPLIED | Owner reports both signatures passed; candidate/replay also had prior local verification. |
+| 5 | Verify role pins and runtime keypair | PASS, OWNER-SUPPLIED | Three role pins and runtime public/private keypair match were reported passed. Private-key bytes were not read in closeout. |
+| 6 | Verify six frozen PCAP hashes | PASS, OWNER-SUPPLIED | Owner reports all six expected hashes matched on the VMs. |
+| 7 | Verify model and calibration hashes | PASS, OWNER-SUPPLIED | Model `206dadafc8d6cd96e21d838a52211d9b06d4a6ec541ea5c9a9ae8a6724ffbf5d`; calibration `da3b310aa6d0492f80a7e00138bf922a4ae287e380f847327760c63f0217a7d9`. |
+| 8 | Verify production baseline and services | PASS, OWNER-SUPPLIED | YAML/rules digests matched; Owner reports production state unchanged. |
+| 9 | Build and verify final 36608f source archive | NOT COMPLETED | The required new archive was not created; the old 67a4edd archive was preserved. |
+| 10 | Deploy final source to VM1 | NOT RUN | No VM access after the authentication failure. |
+| 11 | Complete native Suricata readiness | PASS, OWNER-SUPPLIED | Suricata 8.0.3; report SHA256 `3e2f456ecc74f1cec81a9f2f34cf331d4c1812c780105025f3c8ca8de37324c8`. |
+| 12 | Complete startup-only smoke | NOT RUN | Final VM1 SSH failure prevented it. |
+| 13 | Validate the 300-second active-plus-rollback budget | NOT VERIFIED | No final runtime timing feasibility result was captured. |
+| 14 | Sign and verify fresh Owner authorization | NOT RUN | No authorization was signed or transferred. |
+| 15 | Execute the single `r24h1` attempt | NOT RUN | No activation or runtime attempt occurred. |
+| 16 | Verify all active probes | NOT RUN | No candidate traffic replay occurred. |
+| 17 | Verify mandatory rollback and post-rollback probes | NOT RUN | No runtime activation or rollback occurred. |
+| 18 | Independently verify signed runtime evidence and audit continuity | NOT RUN | No fresh runtime signature or appended audit record exists. |
+| 19 | Prepare report and offline defense demo | PASS, OFFLINE ONLY | Vietnamese DOCX, PPTX, and offline demo runbook are included; no live demo is claimed. |
 
 ## Final flags
 
 ```text
+RUNTIME_ACCEPTANCE_NOT_ACHIEVED_WITHIN_24_HOURS=TRUE
 PHASE_1_AND_PHASE_2_COMPLETE=FALSE
 PHASE_3_RUNTIME_ACCEPTED=FALSE
 FINAL_REPORT_READY=TRUE
-DEFENSE_DEMO_READY=FALSE
+DEFENSE_DEMO_READY=TRUE
+DEFENSE_DEMO_MODE=OFFLINE_EVIDENCE_ONLY
 ALL_19_TASKS_ACCEPTED=FALSE
 PROJECT_FINAL_ACCEPTANCE=FALSE
 ```
-
-The final report package is ready for review. Operational acceptance and the live defense demo remain blocked by the stated VM and Owner authorization gates.
