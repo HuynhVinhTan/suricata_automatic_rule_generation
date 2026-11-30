@@ -2,9 +2,9 @@
 
 ## Verdict
 
-**Exact frozen evidence is recovered and integrity-verified. The one Owner-approved native run completed ten exact-candidate load and rollback cycles on VM1 Suricata 8.0.3. Native stats and rule checks passed, but overall integration failed because Suricata left its Unix socket path after shutdown. Runtime acceptance is NOT_RUN.** PR #5 remains OPEN/DRAFT. No runtime authorization, nonce, or attempt was created.
+**The hash-verified final archive proves the corrected isolated native Suricata 8.0.3 test completed ten exact-candidate load and rollback cycles, including automatic socket cleanup and production integrity checks. Native integration PASS; G5 runtime acceptance remains NOT_RUN.** PR #5 remains OPEN/DRAFT. No runtime authorization, nonce, or attempt was created.
 
-VM1 preflight used the verified key-only SSH alias. After explicit Owner approval, the test uploaded temporary runner/rule files, created and removed one isolated namespace, then removed all remote staging and test files. Earlier evidence recovery copied the exact candidate/manifest/rule/PCAP evidence from VM1; VM3 was queried read-only for model/calibration hashes and VM2 received an identity check. No PCAP was replayed, no VM configuration or rules were changed, and production state remained unchanged.
+Earlier evidence recovery copied the exact candidate/manifest/rule/PCAP evidence; no PCAP was replayed. The final native evidence archive was extracted only to a new temporary directory and was not altered. No production configuration or rules were changed. Before/after production hashes, service states, and process inventory match.
 
 ## Exact evidence integrity
 
@@ -47,37 +47,42 @@ The WSL build is blocked by missing offline packages; the mission explicitly dir
 
 The harness uses a fresh `/tmp/g5r4-native-integration-*` work directory and generated netns with only loopback and no routes. It separates config/rules/socket/PID/logs, checks the exact child executable/argv/PID/netns, bounds subprocesses, and checks process, socket, PID file, namespace and production state on cleanup. It refuses to run if the send timer falls inside its test-plus-cleanup window. The exact VM binary paths and SHA256 values are pinned in the runner.
 
-Owner approved exact candidate rule SHA256 `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49`. The corrected runner created a loopback-only namespace with no routes and executed ten complete empty → candidate → empty cycles using actual Suricata 8.0.3 and `suricatasc`. Initial and rollback stats were 0 loaded/0 failed/0 skipped; candidate stats were 1/0/0, with empty failed-rules responses. Actual native responses and logs are preserved in the local archive outside Git. Candidate reload plus stats timings: min 0.011195882s, median 0.0156483045s, max 1.133255527s. Empty rollback reload plus two stats checks: min 0.013114683s, median 0.0150108065s, max 0.028190583s. Suricata exited with code 0 but left its socket pathname, so mandatory automated cleanup reported `socket_removed=false` and overall native integration is FALSE. The namespace was removed; after archiving evidence, isolated remote test/staging directories were manually removed and production hashes, units, PID and process inventory were rechecked unchanged. Offline code now removes only a verified stale Unix socket after the daemon stops and writes parent summary separately; those fixes were not rerun natively.
+The verified archive is `%TEMP%\g5r4-helper-optionb-evidence-20261201\native-evidence.zip` (SHA256 `435577def5d1e384c7cbfb884e4eaece325bdd5d02700419ab97a66ea0a6916f`); ZIP integrity passed. The ten-cycle run used namespace `g5r4n-7eba1bf9`, with only loopback and no IPv4/IPv6 routes. Initial stats were 0/0/0; every exact candidate SHA256 `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49` loaded 1/0/0; each rollback returned 0/0/0; all ten failed-rules responses were empty. All 82 native socket commands succeeded. Suricata exited 0; process, PID file, and Unix socket were removed; namespace deletion succeeded with no remaining PIDs. Production config/rules hashes, service states, and process inventory were unchanged. Native socket, exact-load, rollback, cleanup, and integration flags PASS. This test did not perform PCAP replay or G5 runtime acceptance.
 
 ## Deadline budget
 
-The signed activation cap remains 300 seconds. Six active and six rollback observations require **180 seconds** total. The 12 PCAP replays add an estimated **10.947 seconds**. A fresh stats record can make baseline acquisition immediate; if a new sample is needed, the current code waits up to 15 seconds for a probe baseline. It reuses a recent successful post-replay stats sample for the next probe, but a second wait can be necessary when a phase transition leaves that sample stale under the actual configured stats interval.
+The signed activation cap remains **300 seconds**. Six active and six post-rollback observations each remain a full 15 seconds, for **180 seconds** total. The six frozen PCAPs contain 224, 48, 225, 48, 228, and 48 packets (821 total); active plus rollback replays send 1,642 packets. The runtime command is configured as `tcpreplay --pps=150`, so estimated replay time is `1,642/150 = 10.947s`. This is a rate-based estimate, not measured replay duration; no PCAP was replayed.
+
+The observer reads `stats.interval` from the effective runtime YAML on each probe and uses a freshness limit of twice that interval. It selects the latest complete valid pre-replay stats record, rejects stale/future records and counter/timestamp regressions, and reuses a successful post-replay sample while it is still fresh. It waits up to 15 seconds only when no fresh baseline exists. The initial baseline is therefore 0–15 seconds, not an unconditional 15 seconds per probe. Subsequent probes normally reuse the prior sample; a stale phase-transition sample may require one more 15-second wait. The archive does not record the effective runtime stats interval, so reuse at all remaining probe boundaries is a modeled condition.
 
 | Budget view | Calculation | Result |
 |---|---|---|
-| Minimum theoretical complete probe work | `180s observations + 10.947s replays` | **190.947s**, plus syntax/startup/privilege-drop/socket/reload/shutdown/ACL/signing work (unmeasured) |
-| Initial active baseline | Fresh complete sample reusable: `0s`; otherwise current acquisition timeout `≤15s` | **0–15s**, enforced by freshness |
-| First rollback baseline | Reuse last successful active sample if still within freshness; otherwise acquire fresh record | **0–15s** additional; actual interval/config unavailable |
-| Measured native reload work | Ten candidate reload+stats samples and ten empty rollback reload+two stats samples | Candidate min/median/max `0.0112/0.0156/1.1333s`; rollback `0.0131/0.0150/0.0282s` |
-| Rollback reserve | `R=max(5s, 3 × maximum measured empty rollback sample)` | **5s** |
-| Conservative successful activation admission | `90s active observations + ≤15s initial baseline + 5.473s active replays + 150s candidate reload/active stats timeout ceilings + R` | `260.473s + 5s = 265.473s` |
-| 300-second modeled margin | `300 − 265.473s` | **34.527s**; full end-to-end feasibility remains **UNVERIFIED** because syntax/startup/privilege-drop/socket-readiness/shutdown/ACL cleanup/signing were not timed as one full activation path |
-| Failure-path authorization budget | Outer deadline is signed authorization expiry, historically a 900-second validity interval | Remaining time clamps all subprocesses, ACL work, shutdown, and result signing; not a 300-second allowance |
+| Minimum theoretical duration | `12 × 15s observations + 1,642 packets / 150 pps` | **190.947s**, before baseline wait and operational overhead |
+| Expected measured subtotal | `180s + 10.947s replay estimate + 0.012624s candidate median + 0.014262s rollback median + 0–15s initial baseline` | **190.974–205.974s**, before unmeasured full-path overhead; subsequent fresh baselines add no wait |
+| Conservative freshness/reload subtotal | `180s + 10.947s + 2 × 15s possible baseline waits + 0.541808s candidate max + 0.032097s rollback max + R=5s` | **226.521s**; assumes all other cached samples remain fresh under `2 × stats.interval` |
+| Rollback reserve | `R=max(5s, 3 × 0.032096534s measured rollback maximum)` | **5s** |
+| Measured isolated-test timing | Native harness child total `2.237781s`; shutdown socket command `0.006757s`; namespace add/up/delete `0.020176/0.008692/0.008911s` | Measured for the isolated ten-cycle harness only; not a full runtime startup or activation measurement |
+| Remaining modeled margin | `300s − 226.521s` | **73.479s** for all unmeasured startup, syntax-validation, privilege-drop, readiness, ACL cleanup, and signing work; feasibility remains **UNVERIFIED** |
+| Failure-path authorization budget | Outer deadline is signed authorization expiry, historically 900 seconds | Remaining time clamps subprocesses, ACL work, shutdown, and result signing; not a 300-second allowance |
 
-The rollback reserve is measured from actual native samples, but the 300-second admission budget has **not** been demonstrated end-to-end. The native test did not time a complete activation path, including syntax validation, isolated startup, privilege drop, socket readiness, cleanup, ACL work and signing. The modeled 34.527-second margin is not proof those remaining steps fit. Therefore **do not prepare or sign a new runtime authorization**; the budget flag remains UNVERIFIED.
-
+Candidate syntax was accepted by Suricata's successful native candidate reload, but the archive contains no separate `suricata -T` duration. Startup, privilege drop, socket readiness, ACL cleanup, signing, and complete G5 activation duration were not measured as a single path. If more than the modeled two baseline acquisitions become stale, the added waits may consume the remaining margin; runtime admission must enforce the 300-second cap. Therefore **do not claim 300-second feasibility** and do not prepare or sign a runtime authorization from this evidence.
 ## Required flags
 
 ```text
 G5R4_RULESET_LOADING_FIXED=TRUE
 G5R4_EXACT_CANDIDATE_NATIVE_LOAD=TRUE
 G5R4_NATIVE_SOCKET_CONTRACT_PASS=TRUE
+G5R4_NATIVE_CLEANUP_PASS=TRUE
 G5R4_OBSERVER_FIXED=TRUE
 G5R4_ROLLBACK_TESTED=TRUE
 G5R4_OFFLINE_TESTS_PASS=TRUE
-G5R4_NATIVE_INTEGRATION_PASS=FALSE
+G5R4_NATIVE_INTEGRATION_PASS=TRUE
 G5R4_NATIVE_ROLLBACK_PASS=TRUE
 G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
 G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
+
+## Offline verification
+
+Focused VM1 isolation regressions: **21 passed**. Full offline suite: **784 passed, 51 skipped** (`PYTHONPATH=src python -m pytest -q`). `python -m compileall -q backend src scripts tests` and `git diff --check` both passed. These checks do not change the 300-second feasibility status or constitute runtime acceptance.

@@ -59,21 +59,22 @@ The WSL build stop reason was concrete: no compiler/Cargo or installed direct bu
 | Production guard baseline | Config/rules hashes match pinned values; service, timer and sender-unit states match; main PID identified | PREFLIGHT PASS |
 | Test namespace / scratch | No preexisting G5R4 namespace or scratch directory | PREFLIGHT PASS |
 | Owner permission | Explicit approval for exact candidate and isolated VM1 test received | PASS |
-| Namespace setup/teardown | `g5r4n-2d7dd1d5`; loopback only, no IPv4/IPv6 routes; namespace removed; no namespace remains | PASS |
-| Native empty → candidate → empty cycles | Ten cycles on actual Suricata 8.0.3; 0/0/0 → 1/0/0 → 0/0/0 each cycle; failed-rules responses empty | PASS |
+| Namespace setup/teardown | `g5r4n-7eba1bf9`; only `lo`, empty IPv4/IPv6 route lists; no PIDs at deletion; namespace delete exit 0 | PASS |
+| Native empty → candidate → empty cycles | Ten cycles on actual Suricata 8.0.3; initial and rollback 0/0/0, candidate 1/0/0 in every cycle; all 82 socket commands exited 0 | PASS |
 | Candidate byte identity | Candidate file SHA256 `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49` | PASS |
-| Raw socket response capture | Actual native `suricatasc` responses and daemon logs preserved in local evidence archive outside Git | PASS |
-| Native reload timing | Ten candidate and ten rollback samples; rollback max 0.028190583s; reserve R=5s | PASS |
-| Process shutdown | Suricata exited code 0; PID file removed | PASS |
-| Automated socket cleanup | Suricata left Unix socket pathname; harness reported `socket_removed=false` | FAIL; overall native gate fails |
-| Parent summary write | Outer summary could not overwrite root-owned native JSON; fixed offline to write a separate summary | Failure captured; fix not rerun natively |
-| Manual isolated cleanup | Namespace and remote test/staging directories removed; production state rechecked unchanged | PASS |
-| Production invariants | YAML/rules hashes, service/timer states, production PID 1587, and named namespace/process inventory match before/after | PASS |
+| Failed-rules responses | Ten actual `ruleset-failed-rules` responses; every parsed result was empty | PASS |
+| Raw socket response capture | 82 actual native `suricatasc` command records in the hash-verified evidence archive outside Git | PASS |
+| Native reload timing | Ten candidate min/median/max `0.011492304/0.012624344/0.541808229s`; ten rollback `0.012685095/0.014262220/0.032096534s`; reserve R=5s | PASS |
+| Process shutdown and PID cleanup | Suricata exited 0; process stopped; PID file removed | PASS |
+| Automatic Unix socket cleanup | Evidence records `socket_removed=true` after process exit | PASS |
+| Parent summary write | Parent summary preserved separately from root-owned native sequence; both JSON files are in the archive | PASS |
+| Namespace cleanup | No namespace PIDs remained; deletion exited 0; no test namespace in final inventory | PASS |
+| Production invariants | Before/after config/rules hashes and service states identical; production process inventory unchanged | PASS |
 | PCAP replay, runtime authorization, signed attempt | Prohibited in this stage / not performed | NOT RUN |
 
 ## Updated harness regression coverage
 
-The focused `tests/test_native_suricata803_vm1_isolation.py` covers explicit owner scope, candidate hash approval, synthetic-only scope isolation, workdir guard, loopback-only/no-route topology, exact binary/path/hash and child PID/argv/namespace identity, post-cleanup production inventory, fail-closed native socket parsing, process-group/session behavior, stale socket removal, and separate parent summary output. **21 passed.**
+The focused `tests/test_native_suricata803_vm1_isolation.py` covers explicit owner scope, candidate hash approval, synthetic-only scope isolation, workdir guard, loopback-only/no-route topology, exact binary/path/hash and child PID/argv/namespace identity, post-cleanup production inventory, fail-closed native socket parsing, process-group/session behavior, stale socket removal, and separate parent summary output. The archive independently verifies the native cleanup result.
 
 | Verification | Command | Current result |
 |---|---|---:|
@@ -90,9 +91,10 @@ The send timer schedule is checked dynamically immediately before namespace crea
 G5R4_NATIVE_SOCKET_CONTRACT_PASS=TRUE
 G5R4_EXACT_CANDIDATE_NATIVE_LOAD=TRUE
 G5R4_NATIVE_ROLLBACK_PASS=TRUE
+G5R4_NATIVE_CLEANUP_PASS=TRUE
 G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
 G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
-G5R4_NATIVE_INTEGRATION_PASS=FALSE
+G5R4_NATIVE_INTEGRATION_PASS=TRUE
 G5R4_OFFLINE_TESTS_PASS=TRUE (784 passed, 51 skipped)
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```

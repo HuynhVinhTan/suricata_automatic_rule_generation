@@ -12,10 +12,11 @@
 
 ## Verification at this HEAD
 
-- `PYTHONPATH=src python -m pytest -q`: **763 passed, 51 skipped**.
+- Focused VM1 isolation regressions: **21 passed**.
+- Full offline suite: **784 passed, 51 skipped** (`PYTHONPATH=src python -m pytest -q`).
 - `python -m compileall -q backend src scripts tests`: **PASS**.
-- `git diff --check`: **PASS** before this report refresh.
-- Exact-head GitHub CI: `capture-boundary`, `dataset-and-lifecycle`, and `unit-handoff` **PASS**.
+- `git diff --check`: **PASS** (Git emitted only line-ending normalization warnings).
+- Exact-head GitHub CI is recorded after the scoped report update is pushed.
 
 The production observation window remains 15 seconds. Offline flags describe implementation contracts only.
 
@@ -25,12 +26,24 @@ The candidate JSON SHA256 is `5a2c3e2b6c65eb056b08d047a897690eaef252c4715f5f9495
 
 ## Native and runtime limits
 
-WSL has no compiler, Rust/Cargo, or documented Suricata build dependencies in its installed packages or apt archive cache. The optional offline `.deb` directory is not configured. `sudo -n true` requires Owner authentication; the visible WSL session was opened. No package installation, source build, Suricata execution, or socket command was attempted because the required offline packages are unavailable. Docker Desktop's Linux engine is not running, and no installed native Suricata/suricatasc binary is available.
+The WSL build path lacked compiler/Rust dependencies and Docker Desktop's Linux engine was unavailable. This did not prevent the later isolated test on the existing VM1 Suricata 8.0.3 installation. The archive-backed native run and its actual socket transcript are recorded in `G5R4_ROOT_CAUSE_REPORT.md` and `G5R4_RUNTIME_READINESS.md`; no software was installed for the test.
 
-No VM configuration or rules were modified. No production state was inspected or changed for runtime. No Owner authorization, nonce, or attempt was created. No signing, activation, or deployment occurred. The historical runtime failure remains unattributed pending its original failure diagnostics.
+No VM configuration or production rules were modified. Production hashes, service states, and process inventory were read before and after the isolated native run and matched. No runtime authorization, nonce, runtime attempt, signing, activation, or deployment occurred. The historical production runtime failure remains unattributed because its original diagnostics were not recovered.
 
 ## VM1 native gate update
 
 The new gate uses the existing VM1 installation instead of continuing the blocked WSL build. Read-only preflight verified `/usr/bin/suricata` 8.0.3 RELEASE (SHA256 `6ebe94439533bedac44ec8dc6ab634a061ca4d874101252364f4d7907187ca27`) and `/usr/bin/suricatasc` (SHA256 `1ae6d602353547ed9bcaa9316fdb15f085ba2a507d5770016f6ff435d4841123`), plus AF_PACKET/UNIX socket support, namespace tools, production hashes, and service/timer state. No WSL package search or installation continued.
 
-The revised harness is standard-library-only, pins executable paths and hashes, and requires approval naming the exact candidate SHA. The corrected approved run completed ten full cycles and passed the native socket contract, candidate load, and rollback checks. Candidate reload plus stats max was 1.133255527s; empty rollback reload plus two stats max was 0.028190583s. Overall integration is FALSE because Suricata exited but left the socket path, causing mandatory automated cleanup to fail. After archiving evidence, the namespace and remote staging/test directories were removed; production integrity checks passed. Offline regression tests now cover removing only a verified stale Unix socket after daemon exit and writing parent cleanup summary separately from root-owned native output. These corrections have offline coverage only and were not rerun natively. Runtime acceptance remains NOT_RUN.
+The revised harness is standard-library-only, pins executable paths and hashes, and records approval for the exact candidate SHA. The final archive-backed run completed ten cycles and passed the native socket contract, exact candidate load, rollback, process termination, PID-file removal, automatic socket removal, namespace removal, and production integrity checks. Candidate reload-plus-stats min/median/max was `0.011492304/0.012624344/0.541808229s`; rollback reload-plus-stats was `0.012685095/0.014262220/0.032096534s`. Overall native integration is PASS. This native ruleset test is not G5 runtime acceptance; no PCAP replay, runtime authorization, nonce, signing, or production activation occurred. The separately fixed socket and parent-summary cleanup paths are supported by this archive and offline regression tests.
+
+## Final native evidence flags
+
+```text
+G5R4_NATIVE_SOCKET_CONTRACT_PASS=TRUE
+G5R4_EXACT_CANDIDATE_NATIVE_LOAD=TRUE
+G5R4_NATIVE_ROLLBACK_PASS=TRUE
+G5R4_NATIVE_CLEANUP_PASS=TRUE
+G5R4_NATIVE_INTEGRATION_PASS=TRUE
+G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
+G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
+```

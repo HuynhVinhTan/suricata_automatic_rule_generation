@@ -46,7 +46,19 @@ The actual UNIX-socket transcript contains 82 successful commands: initial empty
 
 Measured candidate reload-plus-stats timings across 10 samples: minimum 0.011196 s, median 0.015648 s, maximum 1.133256 s. Empty rollback reload-plus-two-stats timings: minimum 0.013115 s, median 0.015011 s, maximum 0.028191 s. For the existing reserve formula, `R=max(5s, 3 × max rollback sample)=5s`; this yields `265.473s` against the current conservative activation admission subtotal and a modeled margin of `34.527s`. End-to-end startup, validation, observation, and runtime acceptance were not measured, so 300-second feasibility remains UNVERIFIED.
 
-The attempt failed its mandatory cleanup gate: Suricata exited with code 0 and its PID file was removed, but the UNIX socket pathname remained (`socket_removed=false`). The outer summary was also not written because the parent tried to overwrite the root-owned inner `native-integration.json`. Both defects are fixed in the runner: it removes only a verified socket after the child exits, and writes parent cleanup data to a separate summary file. These two fixes passed offline regression tests but were not re-run natively under the one-run approval.
+This earlier attempt failed its mandatory cleanup gate: Suricata exited with code 0 and its PID file was removed, but the UNIX socket pathname remained (`socket_removed=false`). The outer summary was also not written because the parent tried to overwrite the root-owned inner `native-integration.json`. This was a historical failure; the later archive-backed corrected run below verifies both cleanup fixes natively.
+
+## Final archive-backed native result
+
+The corrected run evidence was reconciled from `%TEMP%\g5r4-helper-optionb-evidence-20261201\native-evidence.zip`. The archive SHA256 is `435577def5d1e384c7cbfb884e4eaece325bdd5d02700419ab97a66ea0a6916f`; ZIP integrity validation passed. It contains the raw `native-integration.json` and parent `native-integration-summary.json`. The archive was extracted read-only to a new dedicated temporary directory for inspection; the archive itself was not modified.
+
+The recorded run completed at `2026-12-01T00:41:51+07:00` in namespace `g5r4n-7eba1bf9`, on Suricata 8.0.3 RELEASE (binary SHA256 `6ebe94439533bedac44ec8dc6ab634a061ca4d874101252364f4d7907187ca27`) and `suricatasc` SHA256 `1ae6d602353547ed9bcaa9316fdb15f085ba2a507d5770016f6ff435d4841123`. The snapshot contains only `lo`, with empty IPv4 and IPv6 route lists. All 82 recorded native socket commands exited successfully. Initial ruleset stats were 0 loaded/0 failed/0 skipped; all ten candidate cycle hashes matched `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49` and each candidate response was 1/0/0; all ten rollback and rollback-verification stats were 0/0/0. Each of the ten `ruleset-failed-rules` responses was empty.
+
+Cleanup evidence records Suricata exit code 0, process stopped, PID file removed, and `socket_removed=true`. The namespace had no remaining PIDs, deletion exited 0, and no test namespace remained in the final inventory. Before/after production config SHA256 was `6224bc7d0bc04d97c4282f54a71e0736341341aa82c530fe22aed3da28814d72`; rules SHA256 was `30d7a02cd85f7f7544231a91008a20dedbb15ff0e11ca388ac07aa8d564bf36b`. Service states remained `suricata.service=active`, `suricata-ai-send.timer=active`, and `suricata-ai-send.service=inactive`; production process inventory was unchanged. These observations substantiate native socket, exact-candidate, rollback, cleanup, and overall isolated native integration PASS. They do not constitute G5 runtime acceptance.
+
+This archive has ten candidate reload-plus-stats samples (min/median/max `0.011492304/0.012624344/0.541808229s`) and ten empty rollback reload-plus-stats samples (`0.012685095/0.014262220/0.032096534s`). The maximum rollback sample gives `R=max(5s,3×0.032096534s)=5s`. The complete isolated native harness child took `2.237780534s`; the shutdown socket command took `0.006757s`; namespace add, loopback-up, and delete commands took `0.020176s`, `0.008692s`, and `0.008911s`. These are measured test timings, not a measured production activation path. No separate `suricata -T`, runtime privilege-drop, ACL cleanup, signing, or complete G5 activation timing is present.
+
+For budget context, the six frozen PCAP counts are 224, 48, 225, 48, 228, and 48 (821 total). The runtime command is configured for `tcpreplay --pps=150`; 12 replays therefore estimate `1,642/150=10.947s`, but no replay duration was measured because PCAP replay was not performed. Twelve full 15-second windows cost 180s. The observer reads the effective stats interval, uses a maximum baseline age of twice that interval, reuses a fresh prior post-replay sample, and waits up to 15s only when a fresh baseline is unavailable. A modeled two-wait path (initial baseline plus a stale phase-transition baseline), measured reload maxima, and the 5s reserve total `226.521s` before unmeasured startup/syntax/privilege/socket-readiness/ACL/signing work. The remaining modeled margin is `73.479s`, not proof of feasibility. The effective runtime stats interval and all those end-to-end overhead measurements are absent from this archive, so 300-second feasibility remains UNVERIFIED.
 
 After preserving the private archive, the leftover namespace, socket and test directories were removed. Final read-only checks found no test namespace or test process; production PID 1587, service states and pinned YAML/rules hashes were unchanged. The private evidence archive is `%TEMP%\g5r4-native-attempt-98325f1\native-evidence.tgz` (SHA256 `590ab8eb5d559da0fb5411f773b30a810762b63eb7ce9bb97c4ffe6cb0c027de`) and remains outside Git.
 
@@ -54,7 +66,7 @@ After preserving the private archive, the leftover namespace, socket and test di
 
 `scripts/test_native_suricata803_ruleset_reload.py` is a disposable, explicitly approved-scope runner. Before any namespace mutation it requires noninteractive sudo, matching production hashes/service states, a safe timer window, and a clean process/namespace inventory. It creates a fresh `/tmp/g5r4-native-integration-*` directory and one generated network namespace with only loopback and no routes. It keeps config, rule, Unix socket, PID, and logs under that directory, and checks the exact Suricata process PID, executable, argv, and namespace.
 
-The harness pins the read-only preflighted `/usr/bin/suricata` and `/usr/bin/suricatasc` SHA256 identities. It requires an explicit Owner-approved scope; exact-candidate mode additionally requires approval naming the exact rule SHA256. Synthetic-only approval cannot test or claim the exact candidate. Commands and total sequence are bounded; cleanup and production-state checks are recorded. The native sequence passed, but the integration attempt is marked failed because its socket-file cleanup assertion failed. No further native retry is authorized by the one-run approval.
+The harness pins the read-only preflighted `/usr/bin/suricata` and `/usr/bin/suricatasc` SHA256 identities. It requires an explicit Owner-approved scope; exact-candidate mode additionally requires approval naming the exact rule SHA256. Synthetic-only approval cannot test or claim the exact candidate. Commands and total sequence are bounded; cleanup and production-state checks are recorded. The final archive-backed run passed the native socket contract, exact candidate load, rollback, automatic cleanup, namespace removal, and production integrity checks. No further native run is authorized or needed for this evidence reconciliation.
 
 ## Offline observer and deadline implementation
 
@@ -66,16 +78,17 @@ The observer reads the effective stats interval, applies the freshness limit, re
 G5R4_RULESET_LOADING_FIXED=TRUE
 G5R4_EXACT_CANDIDATE_NATIVE_LOAD=TRUE
 G5R4_NATIVE_SOCKET_CONTRACT_PASS=TRUE
+G5R4_NATIVE_CLEANUP_PASS=TRUE
 G5R4_OBSERVER_FIXED=TRUE
 G5R4_ROLLBACK_TESTED=TRUE
 G5R4_NATIVE_ROLLBACK_PASS=TRUE
 G5R4_OFFLINE_TESTS_PASS=TRUE
-G5R4_NATIVE_INTEGRATION_PASS=FALSE
+G5R4_NATIVE_INTEGRATION_PASS=TRUE
 G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
 G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
-The socket, exact-candidate and rollback flags are based on actual native Suricata responses. Overall native integration is FALSE because socket-file cleanup failed. The cleanup fix is only offline-tested. End-to-end 300-second feasibility and runtime acceptance remain unestablished. Do not create a new authorization or signed runtime attempt.
+The native socket, exact-candidate, rollback, cleanup, and integration flags are supported by the corrected archive. End-to-end 300-second feasibility remains UNVERIFIED and runtime acceptance remains NOT_RUN. No authorization or signed runtime attempt was created.
 
 Current offline verification: focused VM1 isolation regressions **21 passed**; full suite **784 passed, 51 skipped**; compileall and `git diff --check` passed.
