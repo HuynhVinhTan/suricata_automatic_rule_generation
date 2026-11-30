@@ -2,9 +2,9 @@
 
 ## Verdict
 
-**Exact frozen evidence is recovered and integrity-verified. Native Suricata integration is blocked by unavailable offline build dependencies. Runtime acceptance is NOT_RUN.** PR #5 remains OPEN/DRAFT. No Owner authorization, nonce, or attempt was created.
+**Exact frozen evidence is recovered and integrity-verified. VM1 has a suitable installed Suricata 8.0.3, and the disposable native harness is prepared. Native execution is awaiting explicit Owner approval. Runtime acceptance is NOT_RUN.** PR #5 remains OPEN/DRAFT. No Owner authorization, nonce, or attempt was created.
 
-The only remote actions were key-only identity checks, read-only hash inventory, and copying the exact candidate/manifest/rule/PCAP evidence from VM1. VM3 was queried read-only for model/calibration hashes. VM2 received only an identity check. No PCAP was replayed, no VM configuration or rules were changed, and no production state was modified.
+The only VM1 actions in this gate were read-only preflight checks over the verified key-only SSH alias. Earlier evidence recovery copied exact candidate/manifest/rule/PCAP evidence from VM1; VM3 was queried read-only for model/calibration hashes and VM2 received an identity check. No PCAP was replayed, no VM configuration or rules were changed, and no production state was modified.
 
 ## Exact evidence integrity
 
@@ -27,32 +27,27 @@ The only remote actions were key-only identity checks, read-only hash inventory,
 
 The six PCAPs total 821 packets. Active plus rollback replays total 1,642 packets, estimated at **10.947 seconds** for all 12 replays at 150 pps. This is a rate-based estimate, not a measured `tcpreplay` duration.
 
-## WSL/native integration gate
+## Existing VM1 native integration environment
 
-WSL is Ubuntu 24.04.4 amd64 on WSL2, with 952 GiB free. The verified source archive is already present and has SHA256 `3d9a7b803b97c11e060f3349b179beaafd6f96b8c8a95085d9fdc08c822817d9`; its OISF signature was verified previously. Its archive was unpacked into a disposable WSL source directory, and `configure --help` confirmed options for AF_PACKET and UNIX socket support. No configure, compile, install, daemon, or native socket command was run.
+The WSL build is blocked by missing offline packages; the mission explicitly directs use of the existing VM1 installation instead. No further WSL dependency search or installation was done.
 
-The official Suricata minimal Ubuntu build dependency set and local APT candidate versions are:
+| Component | Read-only preflight result |
+|---|---|
+| Host | `tanhv`, Ubuntu; `ens33 192.168.10.10/24`; verified key-only SSH alias `suricata-vm1` |
+| Suricata | `/usr/bin/suricata`, 8.0.3 RELEASE, SHA256 `6ebe94439533bedac44ec8dc6ab634a061ca4d874101252364f4d7907187ca27` |
+| Build | AF_PACKET and UNIX socket enabled; identity recorded from installed binary, no WSL-source provenance asserted |
+| suricatasc | `/usr/bin/suricatasc`, SHA256 `1ae6d602353547ed9bcaa9316fdb15f085ba2a507d5770016f6ff435d4841123` |
+| Python | 3.14.4; PyYAML present; pytest and `netids` absent; runner is standard-library only |
+| Isolation tools | `/usr/sbin/ip`, `unshare`, `nsenter`, `lsns`; iproute2 6.19.0 and util-linux 2.41.3 |
+| Scratch space | `/tmp` tmpfs, approximately 1.3 GiB free |
+| Production YAML | SHA256 `6224bc7d0bc04d97c4282f54a71e0736341341aa82c530fe22aed3da28814d72`, matches pinned baseline |
+| Production rules | SHA256 `30d7a02cd85f7f7544231a91008a20dedbb15ff0e11ca388ac07aa8d564bf36b`, matches pinned baseline |
+| Service state | `suricata.service=active`; `suricata-ai-send.timer=active`; `suricata-ai-send.service=inactive`; production PID 1587 |
+| Namespace/process inventory | No named test namespace or G5R4 scratch directory; existing production Suricata process identified |
 
-| Package | APT candidate | Installed / cached `.deb` |
-|---|---|---|
-| `autoconf` | `2.71-3` | no / no |
-| `automake` | `1:1.16.5-1.3ubuntu1` | no / no |
-| `build-essential` | `12.10ubuntu1` | no / no |
-| `cargo` | `1.75.0+dfsg0ubuntu1-0ubuntu7.4` | no / no |
-| `cbindgen` | `0.26.0-3` | no / no |
-| `libjansson-dev` | `2.14-2build2` | no / no |
-| `libpcap-dev` | `1.10.4-4.1ubuntu3.2` | no / no |
-| `libpcre2-dev` | `10.42-4ubuntu2.2` | no / no |
-| `libtool` | `2.4.7-7build1` | no / no |
-| `libyaml-dev` | `0.2.5-1build1` | no / no |
-| `make` | `4.3-4.1build2` | no / no |
-| `pkg-config` | `1.8.1-2build1` | no / no |
-| `rustc` | `1.75.0+dfsg0ubuntu1-0ubuntu7.4` | no / no |
-| `zlib1g-dev` | `1:1.3.dfsg-3.1ubuntu2.3` | no / no |
+The harness uses a fresh `/tmp/g5r4-native-integration-*` work directory and generated netns with only loopback and no routes. It separates config/rules/socket/PID/logs, checks the exact child executable/argv/PID/netns, bounds subprocesses, and checks process, socket, PID file, namespace and production state on cleanup. It refuses to run if the send timer falls inside its test-plus-cleanup window. The exact VM binary paths and SHA256 values are pinned in the runner.
 
-APT metadata reports candidates, but these are not local `.deb` files; the configured `SURICATA_OFFLINE_DEB_DIR` is absent. The cache has 31 unrelated `.deb` files. `sudo -n true` reports `sudo: a password is required`; the visible Ubuntu terminal has been reopened. No network access, `apt update`, download, or install was attempted. **Stop condition: required offline dependencies are unavailable.**
-
-Docker Desktop's Linux engine and the default Docker engine are not running. No installed Suricata or suricatasc binary was found in Windows or WSL. The native reload harness has not executed. There is no actual raw native socket response, reload duration, rollback measurement, or exact-candidate native load evidence.
+**Owner approval is still required before creating a namespace or starting the temporary Suricata process.** No namespace was created, no temporary process or socket query ran, no production state was modified, and no PCAP was replayed. Therefore no actual native response or native timing sample exists. Exact candidate native-load status remains BLOCKED pending explicit approval naming SHA256 `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49`.
 
 ## Deadline budget
 
@@ -80,6 +75,7 @@ G5R4_OBSERVER_FIXED=TRUE
 G5R4_ROLLBACK_TESTED=TRUE
 G5R4_OFFLINE_TESTS_PASS=TRUE
 G5R4_NATIVE_INTEGRATION_PASS=BLOCKED
+G5R4_NATIVE_ROLLBACK_PASS=BLOCKED
 G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
 G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN

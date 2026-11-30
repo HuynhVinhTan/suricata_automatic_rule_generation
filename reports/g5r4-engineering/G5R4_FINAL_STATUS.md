@@ -2,13 +2,25 @@
 
 ## Verdict
 
-Frozen evidence integrity is established: the exact candidate JSON, replay attestation, rule bytes, six original PCAPs, model, and calibration match their pinned hashes. PCAP counts are **224, 48, 225, 48, 228, and 48** (821 total), estimating **10.947 seconds** for 12 replays at 150 pps.
+The exact frozen candidate and replay evidence remain integrity-verified. The six PCAPs contain 821 packets, estimating 10.947 seconds for 12 replays at 150 packets/second. No PCAP replay was performed.
 
-The observer freshness, two-clock deadline, rollback reserve, cleanup bounds, and signed-result validation remain implemented and offline-tested. The 300-second activation cap and full 15-second observation window are unchanged. At this HEAD, the complete suite passed **763 tests, 51 skipped**; compileall and diff-check passed. All three current PR CI jobs passed.
+The existing VM1 installation provides Suricata 8.0.3 RELEASE with AF_PACKET and UNIX socket support. Its binary SHA256 is `6ebe94439533bedac44ec8dc6ab634a061ca4d874101252364f4d7907187ca27`; `/usr/bin/suricatasc` SHA256 is `1ae6d602353547ed9bcaa9316fdb15f085ba2a507d5770016f6ff435d4841123`. Read-only checks confirmed production YAML/rules hashes and service/timer state match the pinned safety baseline. Namespace tools and scratch capacity are available.
 
-Native integration is **BLOCKED**. WSL has no compiler/Cargo and lacks all 14 documented direct build packages in its installed set and package cache; there is no owner offline `.deb` directory. A visible WSL terminal is open, and `sudo -n true` still needs Owner authentication. Since dependencies are unavailable offline, no build was attempted. Docker engines are not running and there is no installed Suricata/suricatasc binary. No raw native socket output or native reload timing exists. The 300-second budget remains **UNVERIFIED** because rollback and startup/reload timing data is absent.
+The VM1 harness now requires explicit Owner-approved scope, pins the VM binaries, enforces a loopback-only namespace with no routes, isolates every Suricata file, bounds commands, and records process and cleanup evidence. It has not executed because explicit Owner approval for namespace creation and temporary Suricata execution has not yet been provided. No namespace, temporary process, or socket command was started; production was unchanged.
 
-VM1, VM2, and VM3 identity checks used key-only SSH with strict host validation. VM1 was used read-only to recover exact pinned evidence; VM3 was used read-only to confirm model/calibration hashes. No VM was changed and no PCAP replay occurred. No authorization, nonce, or runtime attempt was created; Owner signing and deployment were not performed.
+The offline observer freshness policy, full 15-second observation windows, correlation, rollback/deadline controls, and frozen artifacts are preserved. The historical production ruleset failure remains unattributed because original diagnostics were not recovered. Runtime acceptance remains NOT_RUN; the 300-second end-to-end feasibility remains UNVERIFIED until native timing evidence exists.
+
+## Current verification and remote state
+
+- Current baseline before this scoped change: `38efd55528a1e2edee365db624d4bb7b75b91f72`.
+- PR #5: OPEN/DRAFT; do not merge.
+- Previous full offline suite for the prior observer revision: 778 passed, 51 skipped.
+- Current focused VM1 isolation regressions: 17 passed.
+- Current full offline suite: 780 passed, 51 skipped (`PYTHONPATH=src python -m pytest -q`, executed with PowerShell environment syntax).
+- `python -m compileall -q backend src scripts tests`: PASS.
+- `git diff --check`: PASS; Git reports only its LF-to-CRLF working-copy normalization warnings.
+- `artifacts/feature_schema.json` is a pre-existing zero-byte artifact; it was not changed.
+- Recovered exact evidence and runtime outputs remain outside Git. No private key, model binary, PCAP, or private native runtime evidence is committed.
 
 ## Required flags
 
@@ -18,6 +30,7 @@ G5R4_EXACT_CANDIDATE_NATIVE_LOAD=BLOCKED
 G5R4_NATIVE_SOCKET_CONTRACT_PASS=BLOCKED
 G5R4_OBSERVER_FIXED=TRUE
 G5R4_ROLLBACK_TESTED=TRUE
+G5R4_NATIVE_ROLLBACK_PASS=BLOCKED
 G5R4_OFFLINE_TESTS_PASS=TRUE
 G5R4_NATIVE_INTEGRATION_PASS=BLOCKED
 G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
@@ -25,4 +38,4 @@ G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
-The `TRUE` implementation and rollback flags describe offline-tested behavior only. Exact candidate native acceptance and runtime acceptance have not been established. PR #5 remains OPEN/DRAFT and has not been merged.
+The implementation and rollback `TRUE` values describe offline-tested code contracts only. PR #5 remains OPEN/DRAFT and has not been merged.

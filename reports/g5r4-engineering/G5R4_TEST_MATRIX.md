@@ -1,6 +1,6 @@
 # G5R4 test and evidence matrix
 
-## Verification performed at HEAD `29233144696f388a9daa662fb8c2474fda0ad25b`
+## Previously recorded offline verification at HEAD `29233144696f388a9daa662fb8c2474fda0ad25b`
 
 | Area | Command / evidence | Result |
 |---|---|---:|
@@ -45,4 +45,43 @@
 | PCAP replay against any VM | NOT RUN |
 | Runtime authorization, attempt, signing, or deployment | NOT RUN |
 
-The native stop reason is concrete: WSL has no compiler/Cargo or installed direct build dependencies; none of the 14 packages in Suricata 8.0.3's documented minimal Ubuntu build set are present in `/var/cache/apt/archives`, and no offline package directory is configured. No network fetch or incomplete build was attempted.
+The WSL build stop reason was concrete: no compiler/Cargo or installed direct build dependencies; none of the 14 packages in Suricata 8.0.3's documented minimal Ubuntu build set were present in `/var/cache/apt/archives`, and no offline package directory was configured. The new mission supersedes that path and directs use of installed VM1 Suricata; no WSL dependency search or install was repeated.
+
+## Current VM1 native gate
+
+| Area | Current evidence | Result |
+|---|---|---|
+| Installed binary | `/usr/bin/suricata` 8.0.3 RELEASE; SHA256 `6ebe94439533bedac44ec8dc6ab634a061ca4d874101252364f4d7907187ca27`; AF_PACKET and UNIX socket enabled | PREFLIGHT PASS |
+| Socket client | `/usr/bin/suricatasc`; SHA256 `1ae6d602353547ed9bcaa9316fdb15f085ba2a507d5770016f6ff435d4841123` | PREFLIGHT PASS |
+| Python / namespace dependencies | Python 3.14.4, PyYAML, `ip`, `unshare`, `nsenter`, `lsns`; harness uses standard library | PREFLIGHT PASS |
+| Disk | `/tmp` tmpfs, approximately 1.3 GiB free | PREFLIGHT PASS |
+| Production guard baseline | Config/rules hashes match pinned values; service, timer and sender-unit states match; main PID identified | PREFLIGHT PASS |
+| Test namespace / scratch | No preexisting G5R4 namespace or scratch directory | PREFLIGHT PASS |
+| Owner permission | Approval for namespace mutation and temporary process not yet received | BLOCKED; native run not started |
+| Native `ruleset-stats`, reloads and raw socket response | No command executed; no namespace/process created | NOT RUN |
+| Exact candidate native load | SHA is pinned in runner, but native reload awaits explicit approval that names this SHA | BLOCKED |
+| Native rollback/timing | No native reload samples yet | BLOCKED |
+| PCAP replay, runtime authorization, signed attempt | Prohibited in this stage / not performed | NOT RUN |
+
+## Updated harness regression coverage
+
+The focused `tests/test_native_suricata803_vm1_isolation.py` covers explicit owner scope, candidate hash approval, synthetic-only scope isolation, workdir guard, loopback-only/no-route topology, exact binary/path/hash and child PID/argv/namespace identity, post-cleanup production inventory, and fail-closed native socket parsing. **17 passed.** The harness itself has not been run natively pending Owner approval.
+
+| Verification | Command | Current result |
+|---|---|---:|
+| Full offline suite | PowerShell `$env:PYTHONPATH='src'` then `python -m pytest -q` | **780 passed, 51 skipped** |
+| Compilation | `python -m compileall -q backend src scripts tests` | **PASS** |
+| Whitespace | `git diff --check` | **PASS**; only Git LF/CRLF normalization warnings |
+
+The send timer schedule is checked dynamically immediately before namespace creation, and the native test fails closed if it overlaps the bounded test and teardown window. No timer state is changed.
+
+## Current gate flags
+
+```text
+G5R4_NATIVE_SOCKET_CONTRACT_PASS=BLOCKED
+G5R4_EXACT_CANDIDATE_NATIVE_LOAD=BLOCKED
+G5R4_NATIVE_ROLLBACK_PASS=BLOCKED
+G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
+G5R4_OFFLINE_TESTS_PASS=TRUE (780 passed, 51 skipped)
+G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
+```
