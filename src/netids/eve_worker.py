@@ -288,7 +288,12 @@ class JsonlEveReader:
         while self._pending and self._pending[0].event is None:
             self.offset = self._pending.popleft().end_offset
         if self._pending:
-            return [item.event for item in list(self._pending)[:max_records] if item.event is not None]
+            records = []
+            for item in self._pending:
+                if item.event is None or len(records) >= max_records:
+                    break
+                records.append(item.event)
+            return records
         try:
             stream = self.path.open("rb")
         except FileNotFoundError:
@@ -370,7 +375,12 @@ class JsonlEveReader:
             self._partial_counted = False
         while self._pending and self._pending[0].event is None:
             self.offset = self._pending.popleft().end_offset
-        return [item.event for item in list(self._pending)[:max_records] if item.event is not None]
+        records = []
+        for item in self._pending:
+            if item.event is None or len(records) >= max_records:
+                break
+            records.append(item.event)
+        return records
 
     def acknowledge(self, event: dict) -> tuple[tuple[int, int], int]:
         if not self._pending or self._pending[0].event is None:

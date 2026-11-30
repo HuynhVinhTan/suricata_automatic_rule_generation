@@ -301,6 +301,33 @@ def test_worker_runs_real_flow_model_and_emits_fail_closed_hybrid(tmp_path):
     assert record["review_state"] == "REVIEW_ONLY"
 
 
+def test_worker_keeps_order_when_ignoring_non_flow_after_empty_eve_line(tmp_path):
+    path = tmp_path / "eve.json"
+    flow_before = flow_event(301)
+    flow_after = flow_event(302)
+    stats_event = {"event_type": "stats", "timestamp": "2026-11-13T10:00:02+00:00"}
+    path.write_text(
+        json.dumps(flow_before) + "\n\n" + json.dumps(stats_event) + "\n"
+        + json.dumps(flow_after) + "\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "anomalies.jsonl"
+    worker = StreamingInferenceWorker(
+        reader=JsonlEveReader(path), model=real_model_adapter(),
+        output_path=output, run_id="mixed-eve-stream",
+    )
+
+    result = worker.run_once()
+
+    assert result.processed_events == 2
+    assert result.rejected_events == 1
+    records = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
+    assert [record["provenance"]["event_sha256"] for record in records] == [
+        hashlib.sha256(json.dumps(event, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        for event in (flow_before, flow_after)
+    ]
+
+
 def test_worker_processes_all_valid_events_with_bounded_synchronous_backpressure(tmp_path):
     path = tmp_path / "eve.json"
     path.write_text(
