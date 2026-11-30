@@ -10,6 +10,7 @@ def test_capture_workflow_is_bounded_and_bidirectional():
     assert "MAX_SECONDS=120" in text
     assert "MAX_PACKETS=5000" in text
     assert "SNAPLEN=96" in text
+    assert 'sudo -n -l "$SUPERVISOR"' in text
     assert "sudo -v" in text
     assert 'sudo -n "$SUPERVISOR"' in text
     assert 'STOP_REQUEST' in text

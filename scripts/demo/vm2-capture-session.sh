@@ -91,16 +91,26 @@ trap 'CAPTURE_STATUS=interrupted; exit 130' INT TERM
 trap cleanup EXIT
 
 START_UTC=$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)
-# Foreground owner authentication. This is the only interactive sudo action.
-if ! sudo -v; then
-  CAPTURE_STATUS=authentication_failed
-  echo 'CAPTURE_BLOCKED: sudo authentication failed.' >&2
-  exit 77
-fi
 if [[ ! -x "$SUPERVISOR" ]]; then
   CAPTURE_STATUS=supervisor_missing
   echo 'CAPTURE_BLOCKED: privileged capture supervisor is unavailable.' >&2
   exit 77
+fi
+
+# Use an already-authorized fixed helper without prompting. If it is not
+# currently authorized, allow one foreground owner authentication, then
+# verify that the sudo policy permits this exact supervisor before capture.
+if ! sudo -n -l "$SUPERVISOR" >/dev/null 2>&1; then
+  if ! sudo -v; then
+    CAPTURE_STATUS=authentication_failed
+    echo 'CAPTURE_BLOCKED: sudo authentication failed.' >&2
+    exit 77
+  fi
+  if ! sudo -n -l "$SUPERVISOR" >/dev/null 2>&1; then
+    CAPTURE_STATUS=authorization_failed
+    echo 'CAPTURE_BLOCKED: sudo policy does not authorize the fixed capture supervisor.' >&2
+    exit 77
+  fi
 fi
 
 # Reuse the foreground ticket, fail closed if unavailable, and delegate all

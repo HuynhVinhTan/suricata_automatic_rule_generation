@@ -115,6 +115,13 @@ if sys.argv[1] == '-v':
     raise SystemExit(int(os.environ.get('FAKE_SUDO_STATUS', '0')))
 args = sys.argv[1:]
 is_supervisor = any('vm2-capture-supervisor' in item for item in args)
+if args[:2] == ['-n', '-l']:
+    if is_supervisor and os.environ.get('FAKE_SUDO_AUTHORIZATION_DENIED') != '1' and (
+        os.environ.get('FAKE_SUDO_NOPASSWD') == '1' or os.path.exists(os.environ['FAKE_AUTH_LOG'])
+    ):
+        raise SystemExit(0)
+    sys.stderr.write('sudo: a password is required or command is not allowed\\n')
+    raise SystemExit(1)
 if args and args[0] == '-n' and os.environ.get('FAKE_SUDO_TERMINAL_SCOPED') == '1' and not is_supervisor:
     sys.stderr.write('sudo: a password is required\\n')
     raise SystemExit(1)
@@ -191,6 +198,29 @@ def test_success_authenticates_in_foreground_and_cleans_capture_process(mocked_c
     assert not _pid_exists(mocked_capture["pid"])
 
 
+def test_existing_nopasswd_helper_authorization_skips_interactive_sudo(mocked_capture):
+    result, out = _run(mocked_capture, FAKE_SUDO_NOPASSWD="1")
+
+    assert result.returncode == 0, result.stderr
+    assert out.is_file()
+    sudo_invocations = mocked_capture["sudo_log"].read_text(encoding="utf-8").splitlines()
+    assert sudo_invocations[0] == f"-n -l {mocked_capture['supervisor']}"
+    assert "-v" not in sudo_invocations
+
+
+def test_capture_refuses_when_fixed_helper_is_not_authorized_after_sudo_auth(mocked_capture):
+    result, out = _run(
+        mocked_capture,
+        FAKE_SUDO_TERMINAL_SCOPED="1",
+        FAKE_SUDO_AUTHORIZATION_DENIED="1",
+    )
+
+    assert result.returncode == 77
+    assert "not authorized" in result.stderr.lower()
+    assert not out.exists() and not mocked_capture["pid"].exists()
+    assert mocked_capture["auth"].read_text(encoding="utf-8").splitlines() == ["auth"]
+
+
 def test_fixture_capture_window_has_setup_slack_for_strict_metadata_ordering(mocked_capture):
     manifest = json.loads((mocked_capture["root"] / "fixture.json").read_text(encoding="utf-8"))
     started = datetime.fromisoformat(manifest["started_at_utc"].replace("Z", "+00:00"))
@@ -223,7 +253,8 @@ def test_terminal_scoped_sudo_authentication_is_reused_before_process_group(mock
     assert result.returncode == 0, result.stderr
     assert out.is_file()
     sudo_invocations = mocked_capture["sudo_log"].read_text(encoding="utf-8").splitlines()
-    assert sudo_invocations[0] == "-v"
+    assert sudo_invocations[0] == f"-n -l {mocked_capture['supervisor']}"
+    assert sudo_invocations[1] == "-v"
     assert all("-n tcpdump" not in invocation for invocation in sudo_invocations)
 
 
