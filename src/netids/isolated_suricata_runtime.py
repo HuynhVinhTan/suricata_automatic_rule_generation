@@ -704,14 +704,31 @@ class IsolatedSuricataRuntime:
     def _rules_loaded(self, exact: int) -> bool:
         """Require authoritative runtime counts, not merely a rule file on disk."""
         stats = self._command("ruleset-stats")
-        return (
+        valid_stats = (
             isinstance(stats, list)
             and len(stats) == 1
             and isinstance(stats[0], dict)
-            and stats[0].get("rules_loaded") == exact
-            and stats[0].get("rules_failed") == 0
-            and stats[0].get("rules_skipped") == 0
+            and all(
+                type(stats[0].get(key)) is int and stats[0][key] >= 0
+                for key in ("rules_loaded", "rules_failed", "rules_skipped")
+            )
         )
+        if valid_stats:
+            observed = stats[0]
+            if observed["rules_loaded"] == exact and not observed["rules_failed"] and not observed["rules_skipped"]:
+                return True
+            error = (
+                "active ruleset count mismatch"
+                if observed["rules_loaded"] != exact
+                else "active ruleset has failed or skipped rules"
+            )
+        else:
+            error = "invalid ruleset stats response"
+        self._record_diagnostic(
+            "ruleset_verification", status="failed", error=error,
+            expected_rules_loaded=exact, observed_ruleset_stats=stats,
+        )
+        return False
 
     def _start(self) -> None:
         self._check_deadline()
@@ -1010,7 +1027,9 @@ class IsolatedSuricataRuntime:
                 result["eve_offset_end"] = current_end
                 for record, record_end in records:
                     stats_counters = self._stats_counters(record)
-                    timestamp = self._eve_timestamp(record) if isinstance(record.get("timestamp"), str) else None
+                    # An undated EVE record cannot safely be classified as stale
+                    # or as belonging to this probe, so reject the observation.
+                    timestamp = self._eve_timestamp(record)
                     if stats_counters is not None and timestamp >= replay_start:
                         if any(stats_counters[key] < previous_counters[key] for key in previous_counters):
                             raise ValueError("Suricata counters reset during probe observation")

@@ -136,6 +136,7 @@ def test_attack_waits_for_late_matching_flow_and_candidate_alert(monkeypatch, tm
 
     runtime, pcap, _, sleeps = _probe(
         tmp_path, monkeypatch, case="A1", label="ATTACK", records=delayed,
+        timeout=0.2,
     )
     assert runtime._pcap_probe_impl(pcap, expect_alert=True, case="A1", label="ATTACK") is True, runtime.probe_results[-1].get("failure_reason")
     assert sleeps["count"] >= 2
@@ -190,6 +191,21 @@ def test_alert_timestamp_outside_observation_window_is_ignored(monkeypatch, tmp_
     )
     assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="N1", label="NORMAL") is True
     assert runtime.probe_results[-1]["candidate_alerts"] == 0
+
+
+def test_alert_without_timestamp_cannot_be_silently_ignored_on_normal_probe(monkeypatch, tmp_path):
+    missing_timestamp = _event("alert", signature_id=9103005)
+    missing_timestamp.pop("timestamp")
+    runtime, pcap, _, _ = _probe(
+        tmp_path, monkeypatch,
+        records=lambda count: (
+            (_event("flow"), _event("stats", counters=(13, 13)), missing_timestamp)
+            if count == 1 else ()
+        ),
+    )
+
+    assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="N1", label="NORMAL") is False
+    assert runtime.probe_results[-1]["failure_reason"] == "EVE timestamp is missing"
 
 
 def test_slow_replay_gets_a_fresh_post_replay_window(monkeypatch, tmp_path):

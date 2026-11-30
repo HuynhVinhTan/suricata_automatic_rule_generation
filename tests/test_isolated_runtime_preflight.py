@@ -58,6 +58,7 @@ def test_production_snapshot_cannot_be_redirected_to_fake_config(monkeypatch, tm
 
 def test_loaded_rules_gate_rejects_failed_or_unexpected_counts():
     runtime = object.__new__(IsolatedSuricataRuntime)
+    runtime._record_diagnostic = lambda *args, **kwargs: None
     runtime._command = lambda command: [
         {"id": 0, "rules_loaded": 1, "rules_failed": 0, "rules_skipped": 0}
     ]
