@@ -1,42 +1,74 @@
 # G5R4 runtime readiness
 
-## Status
+## Verdict
 
-**Engineering changes and offline tests are complete. Native integration is blocked; runtime acceptance was not run.** No VM was connected, and no authorization or runtime attempt was created.
+**Exact frozen evidence is recovered and integrity-verified. Native Suricata integration is blocked by unavailable offline build dependencies. Runtime acceptance is NOT_RUN.** PR #5 remains OPEN/DRAFT. No Owner authorization, nonce, or attempt was created.
 
-WSL identity: Ubuntu 24.04.4, amd64, kernel `6.18.33.2-microsoft-standard-WSL2`, 952 GiB free. Official Suricata 8.0.3 source and `.sig` were downloaded into `/tmp/g5r4-suricata-8.0.3-native/source`; GPG reported a good signature from OISF key fingerprint `B36F DAF2 607E 10E8 FFA8 9E5E 2BA9 C98C CDF1 E93A`. Source SHA256: `3d9a7b803b97c11e060f3349b179beaafd6f96b8c8a95085d9fdc08c822817d9`.
+The only remote actions were key-only identity checks, read-only hash inventory, and copying the exact candidate/manifest/rule/PCAP evidence from VM1. VM3 was queried read-only for model/calibration hashes. VM2 received only an identity check. No PCAP was replayed, no VM configuration or rules were changed, and no production state was modified.
 
-The distro lacks `gcc` and `cargo`. The visible sudo prompt was reopened, but `sudo -n true` still reports a password is required, so dependency installation and compilation did not occur. No Windows networking changes were made. Docker was not retried. No native Suricata or suricatasc binary ran and there is no raw native socket response.
+## Exact evidence integrity
 
-## Two-clock readiness
+| Artifact | SHA256 | Verification |
+|---|---|---|
+| Candidate JSON | `5a2c3e2b6c65eb056b08d047a897690eaef252c4715f5f94952c630a7eac8161` | MATCH |
+| Replay attestation | `73a81eb8ef2c99a324ce1f720125d8b1f12eef50c0cd6b390efc5defc78f4989` | MATCH |
+| Candidate rule bytes, SID 9103005 | `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49` | MATCH |
+| Model | `206dadafc8d6cd96e21d838a52211d9b06d4a6ec541ea5c9a9ae8a6724ffbf5d` | VM3 MATCH |
+| Calibration | `da3b310aa6d0492f80a7e00138bf922a4ae287e380f847327760c63f0217a7d9` | VM3 MATCH |
 
-- The signed outer attempt deadline is derived once from Owner `expires_at` and enforced with monotonic time through validation, startup, activation, rollback, post-rollback probes, ACL/process cleanup, and signed result generation.
-- The fixed 300-second activation clock begins immediately before candidate `ruleset-reload-rules` and ends only after empty ruleset counts verify 0/0/0.
-- Six active observations remain 15 seconds each. One fresh baseline can be reused; if unavailable, acquisition remains bounded at 15 seconds. Six post-rollback observations are outside the activation clock and remain inside outer expiry.
-- Three native empty reload-plus-verification samples produce a reserve of `max(5 seconds, 3 × maximum sample)`. The runtime stops starting active probes when the remaining plan plus reserve no longer fits, then attempts rollback.
-- Candidate reload and active stats verification are each conservatively charged the 75-second socket-command timeout ceiling. The empty reload samples determine rollback reserve only; they are not claimed as candidate-load timing measurements.
-- The signed result verifier checks separate attempt/activation elapsed fields, the unchanged 300-second cap, activation timestamp ordering, and consistency between stated remaining time and signed expiry.
+| Frozen PCAP | SHA256 | Packets |
+|---|---|---:|
+| `capture-20261124T084151Z-3f1cd58c154c2528.pcap` | `58ad0bd5150c5fa7c56ea9c9531fda2e2240b84c0c1b0bc083bd0f311b5c4c0e` | 224 |
+| `capture-20261124T084302Z-5a0b32ad74afadb8.pcap` | `490016e1e33b07c10f4035eb0425d6e2427f814fd9da6ea9694dfd020c00b07e` | 48 |
+| `capture-20261124T084417Z-bd88394699af2c08.pcap` | `7af0d4524dec3c08c2bce4787cb329c568e3cac3e46e6d9e39e766814936dcdf` | 225 |
+| `capture-20261124T084647Z-127d1bad4c6ca17c.pcap` | `f089f8c93c0b31fedfc0a3f09b4f91bcbb9bc060c64ba475c79767fecd47c5c5` | 48 |
+| `capture-20261124T090352Z-287e0018439fa23a.pcap` | `85075147568ba52ebcae87c70727910d3839c22b34e56da976c843e25a8acf12` | 228 |
+| `capture-20261124T090513Z-2b3262e5b0271900.pcap` | `fd739e5f145a5608a2dc35c65749e86cd2f066c70211a6d0b943b7c08e7f9058` | 48 |
 
-## 300-second budget
+The six PCAPs total 821 packets. Active plus rollback replays total 1,642 packets, estimated at **10.947 seconds** for all 12 replays at 150 pps. This is a rate-based estimate, not a measured `tcpreplay` duration.
 
-The activation duration is bounded by:
+## WSL/native integration gate
 
-`90s active observation + 0–15s initial baseline + active PCAP packets/150 pps + candidate reload + empty rollback reload/stats`
+WSL is Ubuntu 24.04.4 amd64 on WSL2, with 952 GiB free. The verified source archive is already present and has SHA256 `3d9a7b803b97c11e060f3349b179beaafd6f96b8c8a95085d9fdc08c822817d9`; its OISF signature was verified previously. Its archive was unpacked into a disposable WSL source directory, and `configure --help` confirmed options for AF_PACKET and UNIX socket support. No configure, compile, install, daemon, or native socket command was run.
 
-The admission test additionally reserves the measured rollback allowance. Exact packet counts and native timing values are unavailable, so **`G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED`**. This is not a measured NO-GO or a feasibility claim.
+The official Suricata minimal Ubuntu build dependency set and local APT candidate versions are:
 
-| Budget item | Current estimate |
-|---|---|
-| Minimum theoretical activation | `90s + P_active/150 + T_candidate_reload,min + T_active_stats,min + T_empty_rollback,min`; baseline wait is zero if a fresh prior sample can be reused. `P_active` and native reload times are unavailable. |
-| Expected activation | Unverified; no exact PCAP packet counts or native reload timing samples. |
-| Conservative successful activation admission | `255s + P_active/150 + rollback_reserve`; 255s includes 90s observations, a 15s maximum one-time baseline wait, and two 75s command ceilings for candidate reload and active stats verification. `rollback_reserve=max(5s, 3 × maximum measured empty reload plus two stats checks)`. Inputs are unavailable. |
-| Safety margin against 300 seconds | `45s − P_active/150 − rollback_reserve`; unverified because packet count and native rollback samples are unavailable. Runtime refuses to start an active probe when the remaining plan plus reserve no longer fits. |
-| Minimum theoretical complete attempt | `180s observations + P_all/150 + syntax/startup/calibration/reload/cleanup/signing work`; fresh stats reuse avoids multiplying the 15-second baseline wait across probes. `P_all` is unavailable. |
-| Expected / conservative successful complete attempt | Unverified. A component ceiling subtotal is `120s syntax + 15s initial baseline + 180s observation = 315s`, plus `P_all/150`, startup, calibration, reload, cleanup, and signing. This subtotal spans both activation and post-rollback probes; it is not an activation-window estimate. |
-| Failure-path timeout budget | Signed authorization lifetime is 900 seconds from issuance; the outer monotonic deadline clamps subprocess work, ACL operations, shutdown waits, and result generation to remaining validity. Activation remains capped at 300 seconds. |
-| Outer-expiry margin | `900s − (120s syntax + 15s initial baseline + 180s observations + P_all/150 + startup/calibration/reload/cleanup/signing)`. Unverified without the missing packet counts and native timings. |
+| Package | APT candidate | Installed / cached `.deb` |
+|---|---|---|
+| `autoconf` | `2.71-3` | no / no |
+| `automake` | `1:1.16.5-1.3ubuntu1` | no / no |
+| `build-essential` | `12.10ubuntu1` | no / no |
+| `cargo` | `1.75.0+dfsg0ubuntu1-0ubuntu7.4` | no / no |
+| `cbindgen` | `0.26.0-3` | no / no |
+| `libjansson-dev` | `2.14-2build2` | no / no |
+| `libpcap-dev` | `1.10.4-4.1ubuntu3.2` | no / no |
+| `libpcre2-dev` | `10.42-4ubuntu2.2` | no / no |
+| `libtool` | `2.4.7-7build1` | no / no |
+| `libyaml-dev` | `0.2.5-1build1` | no / no |
+| `make` | `4.3-4.1build2` | no / no |
+| `pkg-config` | `1.8.1-2build1` | no / no |
+| `rustc` | `1.75.0+dfsg0ubuntu1-0ubuntu7.4` | no / no |
+| `zlib1g-dev` | `1:1.3.dfsg-3.1ubuntu2.3` | no / no |
 
-The complete attempt also includes syntax validation (up to 120 seconds), isolated startup, privilege drop, socket readiness, empty reload calibration, six 15-second post-rollback observations, all twelve packet replays, ACL/process cleanup, and signed result generation. The Owner authorization validity interval is 15 minutes. Packet counts and native timing samples are unavailable, so minimum/expected/conservative successful-path duration and expiry margin cannot be stated as measured values. The hard outer deadline remains the signed expiry; there is no authorization extension.
+APT metadata reports candidates, but these are not local `.deb` files; the configured `SURICATA_OFFLINE_DEB_DIR` is absent. The cache has 31 unrelated `.deb` files. `sudo -n true` reports `sudo: a password is required`; the visible Ubuntu terminal has been reopened. No network access, `apt update`, download, or install was attempted. **Stop condition: required offline dependencies are unavailable.**
+
+Docker Desktop's Linux engine and the default Docker engine are not running. No installed Suricata or suricatasc binary was found in Windows or WSL. The native reload harness has not executed. There is no actual raw native socket response, reload duration, rollback measurement, or exact-candidate native load evidence.
+
+## Deadline budget
+
+The signed activation cap remains 300 seconds. Six active and six rollback observations require **180 seconds** total. The 12 PCAP replays add an estimated **10.947 seconds**. A fresh stats record can make baseline acquisition immediate; if a new sample is needed, the current code waits up to 15 seconds for a probe baseline. It reuses a recent successful post-replay stats sample for the next probe, but a second wait can be necessary when a phase transition leaves that sample stale under the actual configured stats interval.
+
+| Budget view | Calculation | Result |
+|---|---|---|
+| Minimum theoretical complete probe work | `180s observations + 10.947s replays` | **190.947s**, plus syntax/startup/privilege-drop/socket/reload/shutdown/ACL/signing work (unmeasured) |
+| Initial active baseline | Fresh complete sample reusable: `0s`; otherwise current acquisition timeout `≤15s` | **0–15s**, enforced by freshness |
+| First rollback baseline | Reuse last successful active sample if still within freshness; otherwise acquire fresh record | **0–15s** additional; actual interval/config unavailable |
+| Expected complete successful path | Probe subtotal `190.947s`, baseline wait(s), six active/rollback reloads, validation, startup, privilege drop, socket readiness, cleanup and signing | **UNVERIFIED**; no native timings |
+| Conservative successful activation admission | `90s active observations + ≤15s initial baseline + 5.473s active replays + 150s candidate reload/active stats timeout ceilings + R` | `260.473s + R`; `R=max(5s, 3 × maximum measured empty reload plus two stats verifications)` |
+| 300-second activation margin | `300 − (260.473 + R)` | `39.527s − R`; feasible under the current admission model only if measured `R ≤39.527s` (maximum empty reload/stat sample `≤13.176s` when the 3× factor dominates) |
+| Failure-path authorization budget | Outer deadline is signed authorization expiry, historically a 900-second validity interval | Remaining time clamps all subprocesses, ACL work, shutdown, and result signing; not a 300-second allowance |
+
+The 300-second admission budget has **not** been demonstrated because native rollback timing is unavailable. The full attempt also includes three empty reload calibration samples (each with reload and two stats checks), up to 120 seconds for syntax validation, isolated startup, privilege drop, socket readiness, candidate/rollback operations, six post-rollback observations, cleanup, and signing. Those successful-path timings have not been measured. Therefore **do not prepare or sign a new runtime authorization**; the budget flag remains UNVERIFIED.
 
 ## Required flags
 
@@ -49,7 +81,6 @@ G5R4_ROLLBACK_TESTED=TRUE
 G5R4_OFFLINE_TESTS_PASS=TRUE
 G5R4_NATIVE_INTEGRATION_PASS=BLOCKED
 G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
+G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
-
-The `TRUE` implementation flags refer to offline-tested code/contracts only. Neither native behavior nor runtime acceptance is established.

@@ -1,44 +1,48 @@
-# G5R4 test matrix
+# G5R4 test and evidence matrix
 
-## Executed verification
+## Verification performed at HEAD `29233144696f388a9daa662fb8c2474fda0ad25b`
 
-| Area | Command | Result |
+| Area | Command / evidence | Result |
 |---|---|---:|
-| Focused activation, reload/rollback, preflight, result-signature, observer, privilege/ACL tests | `PYTHONPATH=src python -m pytest -q tests/test_g5_activation_deadlines.py tests/test_g5r4_active_ruleset_regression.py tests/test_isolated_runtime_preflight.py tests/test_g5_frozen_candidate_bridge.py tests/test_g5_probe_observer_hardening.py tests/test_g5_privilege_separation.py` | **167 passed, 4 skipped** |
-| Complete offline suite | `PYTHONPATH=src python -m pytest -q` | **763 passed, 51 skipped** |
-| Python syntax compilation | `python -m compileall -q backend src scripts tests` | **PASS** |
-| Whitespace validation | `git diff --check` | **PASS** |
-| Operator and native harness CLI help | `python scripts/operate_frozen_rst_once.py --help`; `python scripts/test_native_suricata803_ruleset_reload.py --help` | **PASS**; help only, no runtime action |
-| Official 8.0.3 source signature | OISF detached signature checked with isolated GPG home and pinned full fingerprint | **PASS**; source provenance only |
-| Standalone JSON/YAML fixtures under `tests/` | `rg --files tests` filtered for `.json`, `.yaml`, `.yml` | **None present**; test-generated/synthetic structures are covered by pytest |
+| Complete offline test suite | `PYTHONPATH=src python -m pytest -q` | **763 passed, 51 skipped** |
+| Python compilation | `python -m compileall -q backend src scripts tests` | **PASS** |
+| Whitespace validation | `git diff --check` | **PASS** before report updates |
+| Tracked JSON/YAML parsing | Python `json.loads` / `yaml.safe_load` over tracked `.json`, `.yaml`, `.yml` files | **40/41 valid**; `artifacts/feature_schema.json` is a pre-existing zero-byte file and is not valid JSON |
+| Exact-head PR CI | `gh pr checks 5` | **3 PASS**: capture-boundary, dataset-and-lifecycle, unit-handoff |
+| VM identity checks | Strict-host-key, batch, public-key-only SSH to configured aliases | **PASS** for VM1, VM2, VM3 |
+| Candidate / attestation / rule hashes | Recovered exact files from VM1 and computed SHA256 locally | **PASS** all pinned hashes |
+| PCAP hashes / packet counts | Recovered six exact manifest PCAPs and parsed classic PCAP record counts locally | **PASS** hashes; 224, 48, 225, 48, 228, 48 packets |
+| Model and calibration | Read-only VM3 SHA256 scan against attested hashes | **PASS** both hashes matched |
+| Source provenance | Previously verified OISF signature and archive SHA256 | **PASS** provenance only |
+| Offline dependency availability | Installed packages, apt archive cache, optional offline directory | **BLOCKED** all 14 direct build packages absent; offline directory unset |
+| Native Suricata reload | `scripts/test_native_suricata803_ruleset_reload.py` | **NOT RUN**; no binary/dependencies |
 
-## Deadline and observer cases
+## Observer and deadline regression contracts
 
-| Case | Result |
+| Case | Offline suite status |
 |---|---|
-| 120-second syntax validation does not start activation clock | PASS offline |
-| Candidate reload starts activation clock | PASS offline |
-| Active probes consume monotonic activation time | PASS offline |
-| Mandatory rollback and empty stats end activation clock | PASS offline |
-| Post-rollback probes run after activation clock ends | PASS offline |
-| Authorization expiry maps once to outer monotonic deadline; expired auth rejected | PASS offline |
-| Wall-clock change does not extend activation deadline | PASS offline |
-| Probe admission preserves measured rollback reserve | PASS offline |
-| Activation overrun records failure; no signed PASS | PASS offline |
-| ACL subprocess and process-shutdown waits are bounded by outer deadline | PASS offline |
-| EVE fresh/stale/missing/future sample, counter reset, first/subsequent probe baselines | PASS offline |
-| Full 15-second production window and tuple/flow-ID correlation | PASS offline contract tests; native runtime not run |
+| Effective `stats.interval` and maximum-age policy | Covered |
+| Fresh, stale, missing, and future pre-replay stats records | Covered |
+| Counter reset / timestamp regression rejection | Covered |
+| First probe and fresh previous-probe baseline reuse | Covered |
+| First and subsequent rollback probes | Covered |
+| Full 15-second observation window | Covered by offline contract; not shortened |
+| PCAP/EVE tuple and flow-ID correlation | Covered offline; native runtime not executed |
+| Separate monotonic activation and signed-expiry deadlines | Covered |
+| Candidate reload admission and measured rollback reserve | Covered |
+| Cleanup and signing bounded by outer expiry | Covered |
 
-## Ruleset/native cases
+## Native integration and runtime
 
-| Case | Result |
+| Required native stage | Result |
 |---|---|
-| Empty baseline, exact candidate count, reload failure evidence, rollback stats contract | PASS using synthetic socket fixtures only |
-| Native actual Suricata 8.0.3 empty → candidate → empty reload | BLOCKED; no native binary built or executed |
-| Native `suricatasc` raw output/parser fixture | BLOCKED; no actual CLI output captured; no fixture fabricated |
-| Exact candidate SHA256 and SID 9103005 native load | BLOCKED; exact bytes unavailable |
-| Native rollback timing samples and socket/process cleanup evidence | BLOCKED; native daemon not started |
-| Twelve frozen PCAP packet counts/replay durations | UNAVAILABLE; no frozen PCAPs in known worktrees |
-| Runtime acceptance / VM activity | NOT RUN by instruction |
+| Suricata 8.0.3 build with AF_PACKET and UNIX socket | BLOCKED; required local packages unavailable |
+| Empty active.rules start and native `ruleset-stats` 0/0/0 | NOT RUN |
+| Exact candidate replacement and blocking native reload | NOT RUN; rule hash is verified locally, native load is not |
+| Raw native socket response | NONE; no native command executed |
+| Empty ruleset rollback reload and 0/0/0 | NOT RUN natively; offline tests only |
+| Native reload timing samples and process/socket cleanup | NONE |
+| PCAP replay against any VM | NOT RUN |
+| Runtime authorization, attempt, signing, or deployment | NOT RUN |
 
-The source tarball signature verification is a source provenance check, not native integration. Synthetic and offline results are not represented as native evidence.
+The native stop reason is concrete: WSL has no compiler/Cargo or installed direct build dependencies; none of the 14 packages in Suricata 8.0.3's documented minimal Ubuntu build set are present in `/var/cache/apt/archives`, and no offline package directory is configured. No network fetch or incomplete build was attempted.

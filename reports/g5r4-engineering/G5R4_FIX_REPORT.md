@@ -1,25 +1,30 @@
 # G5R4 fix report
 
-## Implemented
+## Implemented and inspected
 
-- Kept the signed Owner `max_activation_seconds` at 300 and introduced a distinct monotonic outer deadline mapped from signed authorization expiry.
-- Started the activation clock immediately before candidate reload and ended it after native empty-ruleset verification; post-rollback probes remain outside activation time but within authorization expiry.
-- Added three-sample empty rollback reload plus two-stats calibration, a 3× maximum reserve with a 5-second floor, and per-probe checks that preserve enough time for mandatory rollback.
-- Bound ACL commands and child-process shutdown waits by the remaining outer deadline. Expiry or cleanup failure cannot yield an accepted result.
-- Updated the signed runtime result schema and verifier to distinguish attempt and activation elapsed time, enforce the 300-second cap, validate activation timestamp order, and tie reported authorization time to signed expiry.
-- Added a disposable WSL-native Suricata 8.0.3 harness. It validates exact version/build identity, uses isolated loopback configuration and ten reload cycles, records raw native command output and timing, and labels synthetic fallback separately from exact candidate loading.
-- Kept observer freshness checks and the complete observation/correlation requirements intact.
+- Kept the signed `max_activation_seconds` cap at 300 seconds and mapped signed authorization expiry once to an independent monotonic outer deadline.
+- Started the activation clock before candidate reload and ended it only after verified empty ruleset stats. Six active probes, mandatory rollback, and rollback verification remain inside that clock; six post-rollback probes remain inside the outer authorization expiry.
+- Added three-sample native empty reload/stat verification calibration and a rollback reserve of `max(5 seconds, 3 × maximum measured sample)`. The runtime stops admission of active probes when the remaining activation plan and reserve no longer fit.
+- Bounded ACL commands, subprocesses, process shutdown waits, and signed result work by the remaining outer deadline.
+- Updated signed runtime result validation for separate attempt/activation elapsed values, activation timestamp order, the unchanged 300-second cap, and remaining authorization time tied to signed expiry.
+- Added a disposable Suricata 8.0.3 native ruleset reload harness that records actual socket output and timings when run. It has not been executed; no synthetic fixture is reported as native output.
+- Enforced EVE timestamp validation and stats freshness using the effective configured interval, with fresh previous-probe baseline reuse, monotonic counters, a complete 15-second observation window, and PCAP/EVE tuple and flow-ID correlation.
 
-## Verification
+## Verification at this HEAD
 
-The full offline suite passed: **763 passed, 51 skipped**. The focused deadline, activation/reload/rollback, signed-result, observer, preflight, and privilege-separation set passed **167 passed, 4 skipped**. `compileall` and `git diff --check` passed. Reports were refreshed after the final implementation and test run.
+- `PYTHONPATH=src python -m pytest -q`: **763 passed, 51 skipped**.
+- `python -m compileall -q backend src scripts tests`: **PASS**.
+- `git diff --check`: **PASS** before this report refresh.
+- Exact-head GitHub CI: `capture-boundary`, `dataset-and-lifecycle`, and `unit-handoff` **PASS**.
 
-The full suite exposed a 30 ms test-only observation timeout that made a delayed-alert test timing-sensitive. That test now uses 200 ms; the production observation window remains 15 seconds.
+The production observation window remains 15 seconds. Offline flags describe implementation contracts only.
 
-## Native evidence and limits
+## Recovered frozen evidence
 
-The official source archive signature verified against the OISF release key fingerprint `B36F DAF2 607E 10E8 FFA8 9E5E 2BA9 C98C CDF1 E93A`. Archive SHA256 is `3d9a7b803b97c11e060f3349b179beaafd6f96b8c8a95085d9fdc08c822817d9`.
+The candidate JSON SHA256 is `5a2c3e2b6c65eb056b08d047a897690eaef252c4715f5f94952c630a7eac8161`; it identifies SID `9103005` and candidate ID `bfd6891a14dd3e648737e0a43d20f602d160085cefc92aa5f7fcfa8d32e0f1f6`. The replay attestation SHA256 is `73a81eb8ef2c99a324ce1f720125d8b1f12eef50c0cd6b390efc5defc78f4989`. Exact rule bytes SHA256 is `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49`. Six original manifest PCAP hashes and counts are recorded in `G5R4_RUNTIME_READINESS.md`. All were recovered from VM1 and matched; they were not replayed.
 
-The native build and socket sequence did not run. WSL has no `gcc` or `cargo`; `sudo -n true` still requires interactive authentication. The expected exact candidate bytes are unavailable. No actual stdout/stderr/socket response is claimed, and no native parser fixture was fabricated. The native harness syntax and --help path passed; its Suricata execution path remains unexecuted.
+## Native and runtime limits
 
-No VM was contacted, no PCAP was replayed, and no Owner authorization, nonce, runtime attempt, production rules, or production configuration was used or changed.
+WSL has no compiler, Rust/Cargo, or documented Suricata build dependencies in its installed packages or apt archive cache. The optional offline `.deb` directory is not configured. `sudo -n true` requires Owner authentication; the visible WSL session was opened. No package installation, source build, Suricata execution, or socket command was attempted because the required offline packages are unavailable. Docker Desktop's Linux engine is not running, and no installed native Suricata/suricatasc binary is available.
+
+No VM configuration or rules were modified. No production state was inspected or changed for runtime. No Owner authorization, nonce, or attempt was created. No signing, activation, or deployment occurred. The historical runtime failure remains unattributed pending its original failure diagnostics.
