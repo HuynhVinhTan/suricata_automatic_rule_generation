@@ -2,7 +2,7 @@
 
 ## Verdict
 
-**Exact frozen evidence is recovered and integrity-verified. VM1 has a suitable installed Suricata 8.0.3. Owner approved the exact-candidate native test, but its first attempt stopped at nested sudo before Suricata startup. Runtime acceptance is NOT_RUN.** PR #5 remains OPEN/DRAFT. No runtime authorization, nonce, or attempt was created.
+**Exact frozen evidence is recovered and integrity-verified. The one Owner-approved native run completed ten exact-candidate load and rollback cycles on VM1 Suricata 8.0.3. Native stats and rule checks passed, but overall integration failed because Suricata left its Unix socket path after shutdown. Runtime acceptance is NOT_RUN.** PR #5 remains OPEN/DRAFT. No runtime authorization, nonce, or attempt was created.
 
 VM1 preflight used the verified key-only SSH alias. After explicit Owner approval, the test uploaded temporary runner/rule files, created and removed one isolated namespace, then removed all remote staging and test files. Earlier evidence recovery copied the exact candidate/manifest/rule/PCAP evidence from VM1; VM3 was queried read-only for model/calibration hashes and VM2 received an identity check. No PCAP was replayed, no VM configuration or rules were changed, and production state remained unchanged.
 
@@ -47,7 +47,7 @@ The WSL build is blocked by missing offline packages; the mission explicitly dir
 
 The harness uses a fresh `/tmp/g5r4-native-integration-*` work directory and generated netns with only loopback and no routes. It separates config/rules/socket/PID/logs, checks the exact child executable/argv/PID/netns, bounds subprocesses, and checks process, socket, PID file, namespace and production state on cleanup. It refuses to run if the send timer falls inside its test-plus-cleanup window. The exact VM binary paths and SHA256 values are pinned in the runner.
 
-Owner approved exact candidate rule SHA256 `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49`. The first attempt created an isolated namespace with only loopback and no routes, then stopped because the nested `sudo -n ip netns exec ...` child reported `sudo: interactive authentication is required`. No temporary Suricata process, socket query, ruleset reload, or native timing ran. The namespace was removed and production state remained unchanged. The cause was the runner launching the child in a new session (`start_new_session=True`); the runner now creates a separate process group while retaining the SSH session, but this correction has not been re-run natively. The attempt summary was preserved outside Git; all remote test and staging files were removed.
+Owner approved exact candidate rule SHA256 `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49`. The corrected runner created a loopback-only namespace with no routes and executed ten complete empty → candidate → empty cycles using actual Suricata 8.0.3 and `suricatasc`. Initial and rollback stats were 0 loaded/0 failed/0 skipped; candidate stats were 1/0/0, with empty failed-rules responses. Actual native responses and logs are preserved in the local archive outside Git. Candidate reload plus stats timings: min 0.011195882s, median 0.0156483045s, max 1.133255527s. Empty rollback reload plus two stats checks: min 0.013114683s, median 0.0150108065s, max 0.028190583s. Suricata exited with code 0 but left its socket pathname, so mandatory automated cleanup reported `socket_removed=false` and overall native integration is FALSE. The namespace was removed; after archiving evidence, isolated remote test/staging directories were manually removed and production hashes, units, PID and process inventory were rechecked unchanged. Offline code now removes only a verified stale Unix socket after the daemon stops and writes parent summary separately; those fixes were not rerun natively.
 
 ## Deadline budget
 
@@ -58,24 +58,25 @@ The signed activation cap remains 300 seconds. Six active and six rollback obser
 | Minimum theoretical complete probe work | `180s observations + 10.947s replays` | **190.947s**, plus syntax/startup/privilege-drop/socket/reload/shutdown/ACL/signing work (unmeasured) |
 | Initial active baseline | Fresh complete sample reusable: `0s`; otherwise current acquisition timeout `≤15s` | **0–15s**, enforced by freshness |
 | First rollback baseline | Reuse last successful active sample if still within freshness; otherwise acquire fresh record | **0–15s** additional; actual interval/config unavailable |
-| Expected complete successful path | Probe subtotal `190.947s`, baseline wait(s), six active/rollback reloads, validation, startup, privilege drop, socket readiness, cleanup and signing | **UNVERIFIED**; no native timings |
-| Conservative successful activation admission | `90s active observations + ≤15s initial baseline + 5.473s active replays + 150s candidate reload/active stats timeout ceilings + R` | `260.473s + R`; `R=max(5s, 3 × maximum measured empty reload plus two stats verifications)` |
-| 300-second activation margin | `300 − (260.473 + R)` | `39.527s − R`; feasible under the current admission model only if measured `R ≤39.527s` (maximum empty reload/stat sample `≤13.176s` when the 3× factor dominates) |
+| Measured native reload work | Ten candidate reload+stats samples and ten empty rollback reload+two stats samples | Candidate min/median/max `0.0112/0.0156/1.1333s`; rollback `0.0131/0.0150/0.0282s` |
+| Rollback reserve | `R=max(5s, 3 × maximum measured empty rollback sample)` | **5s** |
+| Conservative successful activation admission | `90s active observations + ≤15s initial baseline + 5.473s active replays + 150s candidate reload/active stats timeout ceilings + R` | `260.473s + 5s = 265.473s` |
+| 300-second modeled margin | `300 − 265.473s` | **34.527s**; full end-to-end feasibility remains **UNVERIFIED** because syntax/startup/privilege-drop/socket-readiness/shutdown/ACL cleanup/signing were not timed as one full activation path |
 | Failure-path authorization budget | Outer deadline is signed authorization expiry, historically a 900-second validity interval | Remaining time clamps all subprocesses, ACL work, shutdown, and result signing; not a 300-second allowance |
 
-The 300-second admission budget has **not** been demonstrated because native rollback timing is unavailable. The full attempt also includes three empty reload calibration samples (each with reload and two stats checks), up to 120 seconds for syntax validation, isolated startup, privilege drop, socket readiness, candidate/rollback operations, six post-rollback observations, cleanup, and signing. Those successful-path timings have not been measured. Therefore **do not prepare or sign a new runtime authorization**; the budget flag remains UNVERIFIED.
+The rollback reserve is measured from actual native samples, but the 300-second admission budget has **not** been demonstrated end-to-end. The native test did not time a complete activation path, including syntax validation, isolated startup, privilege drop, socket readiness, cleanup, ACL work and signing. The modeled 34.527-second margin is not proof those remaining steps fit. Therefore **do not prepare or sign a new runtime authorization**; the budget flag remains UNVERIFIED.
 
 ## Required flags
 
 ```text
 G5R4_RULESET_LOADING_FIXED=TRUE
-G5R4_EXACT_CANDIDATE_NATIVE_LOAD=BLOCKED
-G5R4_NATIVE_SOCKET_CONTRACT_PASS=BLOCKED
+G5R4_EXACT_CANDIDATE_NATIVE_LOAD=TRUE
+G5R4_NATIVE_SOCKET_CONTRACT_PASS=TRUE
 G5R4_OBSERVER_FIXED=TRUE
 G5R4_ROLLBACK_TESTED=TRUE
 G5R4_OFFLINE_TESTS_PASS=TRUE
-G5R4_NATIVE_INTEGRATION_PASS=BLOCKED
-G5R4_NATIVE_ROLLBACK_PASS=BLOCKED
+G5R4_NATIVE_INTEGRATION_PASS=FALSE
+G5R4_NATIVE_ROLLBACK_PASS=TRUE
 G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
 G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN

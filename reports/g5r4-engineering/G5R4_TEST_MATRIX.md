@@ -37,15 +37,16 @@
 | Required native stage | Result |
 |---|---|
 | Suricata 8.0.3 build with AF_PACKET and UNIX socket | BLOCKED; required local packages unavailable |
-| Empty active.rules start and native `ruleset-stats` 0/0/0 | NOT RUN |
-| Exact candidate replacement and blocking native reload | NOT RUN; rule hash is verified locally, native load is not |
-| Raw native socket response | NONE; no native command executed |
-| Empty ruleset rollback reload and 0/0/0 | NOT RUN natively; offline tests only |
-| Native reload timing samples and process/socket cleanup | NONE |
+| Empty active.rules start and native `ruleset-stats` 0/0/0 | PASS in ten cycles |
+| Exact candidate replacement and blocking native reload | PASS; approved SHA loaded exactly one rule in all ten cycles |
+| Raw native socket response | Captured from actual `suricatasc`, archived outside Git |
+| Empty ruleset rollback reload and 0/0/0 | PASS in all ten cycles |
+| Native reload timing | Captured; rollback reserve R=5 seconds |
+| Automated process/socket cleanup | Process exited and PID file removed; stale socket path remained, so overall integration FAIL |
 | PCAP replay against any VM | NOT RUN |
 | Runtime authorization, attempt, signing, or deployment | NOT RUN |
 
-The WSL build stop reason was concrete: no compiler/Cargo or installed direct build dependencies; none of the 14 packages in Suricata 8.0.3's documented minimal Ubuntu build set were present in `/var/cache/apt/archives`, and no offline package directory was configured. The new mission supersedes that path and directs use of installed VM1 Suricata; no WSL dependency search or install was repeated.
+The WSL build stop reason was concrete: no compiler/Cargo or installed direct build dependencies; none of the 14 packages in Suricata 8.0.3's documented minimal Ubuntu build set were present in `/var/cache/apt/archives`, and no offline package directory was configured. Native VM1 execution is now complete for the isolated ruleset cycles; no WSL dependency search or install was repeated.
 
 ## Current VM1 native gate
 
@@ -58,21 +59,26 @@ The WSL build stop reason was concrete: no compiler/Cargo or installed direct bu
 | Production guard baseline | Config/rules hashes match pinned values; service, timer and sender-unit states match; main PID identified | PREFLIGHT PASS |
 | Test namespace / scratch | No preexisting G5R4 namespace or scratch directory | PREFLIGHT PASS |
 | Owner permission | Explicit approval for exact candidate and isolated VM1 test received | PASS |
-| Namespace setup/teardown | `g5r4n-53fe7032`; loopback only, no IPv4/IPv6 routes; delete command exit 0; no namespace remains | PASS |
-| Child harness invocation | `sudo -n ip netns exec ...` exited 1 with `sudo: interactive authentication is required` | BLOCKED before Suricata startup |
-| Production invariants | YAML/rules hashes, unit states, production PID 1587, and named namespace inventory match before/after | PASS |
-| Native `ruleset-stats`, reloads and raw socket response | Suricata child never started; no `suricatasc` command executed | NOT RUN |
-| Exact candidate native load | SHA is pinned in runner, but native reload awaits explicit approval that names this SHA | BLOCKED |
-| Native rollback/timing | No native reload samples yet | BLOCKED |
+| Namespace setup/teardown | `g5r4n-2d7dd1d5`; loopback only, no IPv4/IPv6 routes; namespace removed; no namespace remains | PASS |
+| Native empty → candidate → empty cycles | Ten cycles on actual Suricata 8.0.3; 0/0/0 → 1/0/0 → 0/0/0 each cycle; failed-rules responses empty | PASS |
+| Candidate byte identity | Candidate file SHA256 `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49` | PASS |
+| Raw socket response capture | Actual native `suricatasc` responses and daemon logs preserved in local evidence archive outside Git | PASS |
+| Native reload timing | Ten candidate and ten rollback samples; rollback max 0.028190583s; reserve R=5s | PASS |
+| Process shutdown | Suricata exited code 0; PID file removed | PASS |
+| Automated socket cleanup | Suricata left Unix socket pathname; harness reported `socket_removed=false` | FAIL; overall native gate fails |
+| Parent summary write | Outer summary could not overwrite root-owned native JSON; fixed offline to write a separate summary | Failure captured; fix not rerun natively |
+| Manual isolated cleanup | Namespace and remote test/staging directories removed; production state rechecked unchanged | PASS |
+| Production invariants | YAML/rules hashes, service/timer states, production PID 1587, and named namespace/process inventory match before/after | PASS |
 | PCAP replay, runtime authorization, signed attempt | Prohibited in this stage / not performed | NOT RUN |
 
 ## Updated harness regression coverage
 
-The focused `tests/test_native_suricata803_vm1_isolation.py` covers explicit owner scope, candidate hash approval, synthetic-only scope isolation, workdir guard, loopback-only/no-route topology, exact binary/path/hash and child PID/argv/namespace identity, post-cleanup production inventory, fail-closed native socket parsing, and child process group/session behavior. **18 passed.** The approved native attempt exercised namespace setup and cleanup but stopped before Suricata startup.
+The focused `tests/test_native_suricata803_vm1_isolation.py` covers explicit owner scope, candidate hash approval, synthetic-only scope isolation, workdir guard, loopback-only/no-route topology, exact binary/path/hash and child PID/argv/namespace identity, post-cleanup production inventory, fail-closed native socket parsing, process-group/session behavior, stale socket removal, and separate parent summary output. **21 passed.**
 
 | Verification | Command | Current result |
 |---|---|---:|
-| Full offline suite | PowerShell `$env:PYTHONPATH='src'` then `python -m pytest -q` | **781 passed, 51 skipped** |
+| Focused VM1 harness regression suite | `python -m pytest -q tests/test_native_suricata803_vm1_isolation.py` | **21 passed** |
+| Full offline suite | PowerShell `$env:PYTHONPATH='src'` then `python -m pytest -q` | **784 passed, 51 skipped** |
 | Compilation | `python -m compileall -q backend src scripts tests` | **PASS** |
 | Whitespace | `git diff --check` | **PASS**; only Git LF/CRLF normalization warnings |
 
@@ -81,10 +87,12 @@ The send timer schedule is checked dynamically immediately before namespace crea
 ## Current gate flags
 
 ```text
-G5R4_NATIVE_SOCKET_CONTRACT_PASS=BLOCKED
-G5R4_EXACT_CANDIDATE_NATIVE_LOAD=BLOCKED
-G5R4_NATIVE_ROLLBACK_PASS=BLOCKED
+G5R4_NATIVE_SOCKET_CONTRACT_PASS=TRUE
+G5R4_EXACT_CANDIDATE_NATIVE_LOAD=TRUE
+G5R4_NATIVE_ROLLBACK_PASS=TRUE
 G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
-G5R4_OFFLINE_TESTS_PASS=TRUE (781 passed, 51 skipped)
+G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
+G5R4_NATIVE_INTEGRATION_PASS=FALSE
+G5R4_OFFLINE_TESTS_PASS=TRUE (784 passed, 51 skipped)
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```

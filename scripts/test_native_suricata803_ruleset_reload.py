@@ -16,6 +16,7 @@ import platform
 import re
 import signal
 import statistics
+import stat
 import subprocess
 import sys
 import time
@@ -253,6 +254,31 @@ def _process_group_options(platform_name=None):
         # Keep the caller's controlling TTY so sudo's interactive auth ticket is usable.
         return {"preexec_fn": os.setpgrp}
     return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+
+
+def _is_unix_socket(path: Path):
+    try:
+        return stat.S_ISSOCK(path.lstat().st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def _remove_stale_socket(path: Path, *, process_stopped: bool):
+    if not process_stopped:
+        raise RuntimeError("refusing to remove native socket while Suricata is still running")
+    if not path.exists():
+        return True
+    if not _is_unix_socket(path):
+        raise RuntimeError("refusing to remove non-socket from isolated runtime directory")
+    path.unlink()
+    return not path.exists()
+
+
+def _write_parent_summary(root: Path, result):
+    result["completed_at"] = datetime.now(timezone.utc).isoformat()
+    summary_path = root / "native-integration-summary.json"
+    summary_path.write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    return summary_path
 
 
 def _check_timer_window(test_seconds: float, *, deadline=None):
@@ -624,7 +650,14 @@ def _run_inside_namespace(args, namespace_name: str):
                 result["shutdown_error"] = f"{type(exc).__name__}: {exc}"
         result["process_exit_code"] = daemon.poll() if daemon is not None else None
         result["process_stopped"] = daemon is None or daemon.poll() is not None
-        result["socket_removed"] = not socket.exists()
+        try:
+            result["socket_removed"] = _remove_stale_socket(
+                socket,
+                process_stopped=daemon is None or daemon.poll() is not None,
+            )
+        except RuntimeError as exc:
+            result["socket_removed"] = False
+            result["socket_cleanup_error"] = str(exc)
         result["pidfile_removed"] = not pidfile.exists()
         result["daemon_log_path"] = str(daemon_log_path)
         result["completed_at"] = datetime.now(timezone.utc).isoformat()
@@ -800,14 +833,9 @@ def _run_parent(args):
                 "pids_at_cleanup": result.get("namespace_pids_at_cleanup"),
                 "removed": result.get("namespace_cleanup_pass") is True,
             }
-            evidence_path = root / "native-integration.json"
-            if evidence_path.exists():
-                evidence_path.write_text(json.dumps(sequence, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        result["completed_at"] = datetime.now(timezone.utc).isoformat()
+            result["native_sequence"] = sequence
         if root.exists():
-            (root / "native-integration-summary.json").write_text(
-                json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8",
-            )
+            _write_parent_summary(root, result)
     if not result.get("namespace_cleanup_pass"):
         raise RuntimeError("private network namespace cleanup was not verified")
     if not result.get("production_unchanged") or not result.get("production_process_inventory_unchanged"):

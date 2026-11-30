@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from scripts import test_native_suricata803_ruleset_reload as harness
@@ -179,6 +181,41 @@ def test_namespace_child_gets_own_process_group_without_leaving_sudo_tty_session
 
     assert options == {"preexec_fn": set_process_group}
     assert "start_new_session" not in options
+
+
+def test_stopped_child_stale_socket_is_removed_and_running_child_is_preserved(tmp_path, monkeypatch):
+    socket_path = tmp_path / "suricata.sock"
+    socket_path.write_text("socket placeholder")
+    with pytest.raises(RuntimeError, match="still running"):
+        harness._remove_stale_socket(socket_path, process_stopped=False)
+    assert socket_path.exists()
+
+    monkeypatch.setattr(harness, "_is_unix_socket", lambda _path: True)
+    assert harness._remove_stale_socket(socket_path, process_stopped=True) is True
+    assert not socket_path.exists()
+
+
+def test_stale_socket_cleanup_refuses_regular_file(tmp_path, monkeypatch):
+    path = tmp_path / "suricata.sock"
+    path.write_text("not a socket")
+    monkeypatch.setattr(harness, "_is_unix_socket", lambda _path: False)
+
+    with pytest.raises(RuntimeError, match="refusing to remove non-socket"):
+        harness._remove_stale_socket(path, process_stopped=True)
+    assert path.exists()
+
+
+def test_parent_summary_does_not_rewrite_root_owned_native_evidence(tmp_path):
+    evidence = tmp_path / "native-integration.json"
+    evidence_bytes = b'{"commands":["captured socket response"]}\n'
+    evidence.write_bytes(evidence_bytes)
+    result = {"native_sequence": {"native_socket_contract_pass": True}}
+
+    summary = harness._write_parent_summary(tmp_path, result)
+
+    assert summary.is_file()
+    assert json.loads(summary.read_text(encoding="utf-8")) == result
+    assert evidence.read_bytes() == evidence_bytes
 
 
 def test_child_identity_rejects_wrong_namespace():
