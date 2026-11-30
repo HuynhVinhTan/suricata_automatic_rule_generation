@@ -1,50 +1,48 @@
-# G5R4 root cause report
+# G5R4 root cause and deadline report
 
-## Scope and evidence boundary
+## Evidence boundary
 
-The requested historical files (`runtime-failure.json`, `runtime-diagnostics.jsonl`, `suricata.log`, historical effective `suricata.yaml`, active/candidate rules, and socket transcript) are not present in this checkout or the preserved `suricata-ai-g5-runtime-67a4edd.tar`. `reports/g5r4-observer-baseline.md` also records those runtime artifacts as unavailable. Therefore the historical zero-rule event cannot be attributed to a specific path, ACL, replacement, reload, or parser defect from primary evidence. The reported warning alone is insufficient: the runtime deliberately starts with a comment-only empty `active.rules`, so a zero-rules warning during that baseline is expected.
+The historical `runtime-failure.json`, `runtime-diagnostics.jsonl`, `suricata.log`, effective runtime YAML, native socket transcript, and original frozen candidate/PCAP files are unavailable in this checkout and the preserved archive. The prior baseline report records the same gap. The historical zero-rule event therefore cannot be attributed to a specific parser, ACL, replacement, reload, or configuration defect.
 
-No native Suricata 8.0.3 binary or `suricatasc` executable is installed in this environment (`shutil.which` returned `None` for both). No VM/runtime operation was performed.
+No native Suricata 8.0.3 process ran in this work. The host has no `suricata`, `suricatasc`, or `tcpreplay` executable. WSL lists Ubuntu-24.04 and docker-desktop, but no Suricata tools are installed in Ubuntu. Docker CLI is present, but its engine pipe is unavailable, so container/image inventory could not be read. No software was installed and Windows networking was not changed. There is consequently no raw native socket response to record; synthetic test fixtures are not native evidence.
 
-## Problem A — active ruleset verification
+## Ruleset loading
 
-### Confirmed current code behavior
+Code review confirmed the isolated runtime starts with a comment-only empty `active.rules`, checks for 0/0/0 ruleset counts, atomically writes the candidate bytes, issues `ruleset-reload-rules`, and checks exact loaded/failed/skipped counts. A previous diagnostics gap was fixed: `_rules_loaded` now records the expected count and observed response when counts/schema differ, and rejects booleans and negative counts. Offline tests exercise these paths with labeled synthetic responses only.
 
-- `generate_effective_suricata_configuration` sets `default-rule-path` to the active rules directory and `rule-files` to exactly `active.rules`; `validate_isolated_configuration` resolves and checks that path.
-- `_start` atomically writes the empty comment ruleset before starting Suricata and refuses readiness unless `ruleset-stats` reports zero loaded, failed, and skipped rules.
-- `_activate_impl` verifies the staged candidate digest, replaces `active.rules`, requests `ruleset-reload-rules`, then requires one loaded rule and zero failures/skips. `_verify_active_impl` checks the active file digest and repeats runtime count verification before probes.
-- The current adapter expects a `message` array containing `rules_loaded`, `rules_failed`, and `rules_skipped`. Tests in this change use clearly labeled synthetic JSON matching that expected shape; no captured native response was preserved to authenticate the exact 8.0.3 response structure.
+`G5R4_RULESET_LOADING_FIXED=FALSE` because the requested exact Suricata 8.0.3 native empty → candidate → empty sequence and historical evidence reconciliation remain unavailable. No claim of native load or rollback is made.
 
-### Confirmed defect and change
+## EVE observer and freshness
 
-`_rules_loaded` previously returned only a boolean for a well-formed but unexpected count. For example, `rules_loaded: 0` when one candidate was expected discarded Suricata’s actual counts, leaving activation diagnostics with only a generic failure. The new regression test reproduced this omission. The method now records the expected count and observed stats response on count, failed/skipped, or schema mismatches, and rejects booleans/negative values as malformed counts.
+The observer previously scanned EVE from byte zero and could select an old stats record. It now reads the interval from the effective isolated YAML, rejects invalid/missing intervals, rejects future timestamps, selects the latest complete valid pre-replay sample, and accepts it only when no older than two configured stats intervals. The generated isolated YAML makes Suricata 8.0.3's documented 8-second default explicit when the template does not set an interval; an explicit template interval is preserved. The two-interval freshness limit permits one missed stats tick.
 
-This is a confirmed diagnostics defect, not proof of the historical G5R4 load failure’s cause. `G5R4_RULESET_LOADING_FIXED=FALSE` until the missing failure evidence is reconciled and a native 8.0.3 load/reload/rollback run succeeds.
+When a probe succeeds, its latest successful post-replay stats timestamp, counters, and EVE byte offset become the next probe baseline if still fresh. A stale cached sample is retained as the monotonic comparison point while the observer waits for a fresh record. Missing or stale samples wait only within the existing 15-second baseline bound. The complete 15-second observation window, counter monotonicity, PCAP/EVE tuple and flow-ID correlation, and candidate alert checks remain enforced. Regression tests cover fresh, stale, missing, future, counter reset, first and subsequent probes, and first/subsequent rollback probes.
 
-## Problem B — EVE observer
+`G5R4_OBSERVER_FIXED=TRUE` describes the tested offline contract. It does not claim live acceptance.
 
-### Historical claim
+## 300-second budget
 
-The supplied summary says flow events appeared at shutdown rather than during the observation period. Historical EVE/log artifacts are unavailable here, so that exact runtime sequence cannot be independently confirmed.
+There are six active and six rollback probes. The required observation time is fixed at **12 × 15 = 180 seconds**. The six frozen PCAPs were unavailable: 1,177 local `.pcap`/`.pcapng` files were SHA256-scanned across the known project/worktree roots, with no match for the six frozen hashes. Let `P` be the sum of packet counts in the six frozen PCAPs. At 150 packets/second, all 12 replays take an estimated **2P/150 seconds**. Packet counts and measured replay durations are therefore unknown.
 
-### Confirmed current defect and change
+One initial baseline acquisition is needed. Subsequent probes can reuse a fresh successful post-replay stats record; a 15-second wait is not charged to every probe. The initial freshness wait is bounded at 15 seconds. The isolated stats interval is explicitly 8 seconds by default, and sample freshness is limited to 16 seconds. A fresh pre-replay sample may already exist by the time probes begin, but no live timing was measured.
 
-During code review, a newly appended EVE alert with no timestamp was silently ignored by the observer. A synthetic Normal-probe reproduction passed even though that record named candidate SID 9103005. The observer now requires a valid timezone-aware timestamp for every record in its alert/flow/stats-only EVE stream. The new regression proves an undated candidate alert cannot produce a Normal pass.
+| Budget component | Available bound or estimate |
+|---|---:|
+| Minimum theoretical, before lifecycle overhead | `180 + 2P/150` seconds; true minimum is higher by startup/validation/reload/shutdown/ACL work |
+| Expected duration | Unverified; frozen PCAP packet counts and native phase timings are unavailable |
+| Conservative successful-path subtotal using configured maxima | 120s syntax validation + 15s initial baseline wait + 180s observation = **315s**, before replay, Suricata startup, privilege drop, socket readiness, candidate/rollback reload, shutdown, and ACL cleanup |
+| Replay estimate at 150 pps | `2P/150` seconds for all 12 runs; `P` unavailable |
+| Failure-path timeout | 300s lifecycle deadline, plus cleanup: up to 20s child wait/termination and ACL rollback/verification at up to 60s per changed ACL entry; the ACL item count depends on runtime outputs/references |
+| Margin against 300s under conservative successful-path bounds | **At least −15s**, before all uncounted lifecycle work; replay further reduces margin |
 
-The existing code and regression suite also enforce fresh EVE offsets, PCAP tuple/flow-ID correlation, candidate-alert association, monotonic counter deltas, full 15-second observation windows, five-second TCP flow timeouts, and rejection of partial JSONL records. These are offline code-level results; no live probe was run.
-
-## Deadline finding
-
-The operator grants 300 seconds. Six active plus six rollback observations each run a full 15-second observation: **180 seconds**. If a fresh baseline waits for the next stats record at the configured 8-second cadence, an average wait estimate is about 4 seconds × 12 = **48 seconds**, bringing the estimate to **228 seconds before PCAP replay and all setup/cleanup**. Even using the cadence maximum gives 180 + 96 = **276 seconds before those costs**. Baseline acquisition can wait up to 15 seconds, giving a 360-second bound for baseline plus observations alone. Validation can take up to 120 seconds, startup identity/socket readiness up to 25 seconds, and reload commands up to 75 seconds; PCAP replay and cleanup add more. The global deadline therefore cannot guarantee completion, and worst-case completion is impossible under 300 seconds.
-
-The 8-second cadence is in the tracked production YAML; the actual historical isolated effective configuration and replay durations were not preserved. The estimate is explicit about this assumption and is not a measured runtime result. Do not reduce the observation window or silently increase the authorization cap. A future design needs a separately approved, longer time budget or a deterministic cohort-batching design that retains per-case evidence and observation requirements.
+The lifecycle deadline clamps subprocess/replay work, but ACL rollback/verification has per-command 30-second timeouts and is not clamped to the lifecycle deadline. A successful 300-second run is therefore not conservatively budgetable. **Do not authorize or start an acceptance attempt under this budget.** The cap remains unchanged. Since packet counts and native timing are missing, this is a conservative no-go, not a claim about measured typical duration.
 
 ## Root-cause verdict
 
-| Finding | Verdict | Remaining uncertainty |
+| Finding | Verdict | Evidence still needed |
 |---|---|---|
-| Historical active.rules failure | Not confirmed | Exact historical config, bytes, ACLs, socket response, and logs unavailable |
-| Current ruleset diagnostics | Confirmed defect, fixed | Requires native Suricata 8.0.3 integration to validate live behavior |
-| Historical delayed-flow failure | Not independently confirmed | Historical EVE and timing records unavailable |
-| Undated-alert false pass | Confirmed defect, fixed | Live EVE behavior remains untested |
-| 300-second complete-cohort budget | Infeasible at worst case | Real replay timings and isolated stats cadence unavailable |
+| Historical active.rules failure | Unconfirmed | Historical config/rules/ACLs/logs/socket response |
+| Current ruleset diagnostics gap | Fixed offline | Native 8.0.3 response and reload sequence |
+| Historical delayed-flow sequence | Unconfirmed | Historical EVE and timing records |
+| Stale EVE baseline risk | Fixed offline | Native 8.0.3 runtime observation |
+| 300-second conservative budget | Infeasible | A newly approved larger cap or redesign retaining every required observation; frozen PCAP counts and measured phase times are also needed |

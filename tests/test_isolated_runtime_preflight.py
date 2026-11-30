@@ -835,10 +835,13 @@ def _test_flow_event(timestamp):
 def _probe_runtime(tmp_path, monkeypatch, *, replay_records=(), post_stats=(11, 11), timeout=0.2, include_probe_flow=True):
     runtime = object.__new__(IsolatedSuricataRuntime)
     runtime.logdir = tmp_path
+    runtime.config = tmp_path / "suricata.yaml"
+    runtime.config.write_text("stats:\n  enabled: true\n  interval: 2\n", encoding="utf-8")
     runtime.tcpreplay = "tcpreplay"
     runtime.sid = 9103005
     runtime.deadline_monotonic = None
     runtime.probe_results = []
+    runtime._last_probe_stats = None
     runtime._last_attack_eve = ""
     runtime._check_deadline = lambda: None
     pcap = tmp_path / "probe.pcap"
@@ -856,7 +859,7 @@ def _probe_runtime(tmp_path, monkeypatch, *, replay_records=(), post_stats=(11, 
     def fake_run(*args, **kwargs):
         with eve.open("a", encoding="utf-8") as stream:
             if include_probe_flow:
-                stream.write(json.dumps(_test_flow_event((datetime.now(timezone.utc) + timedelta(seconds=1)).isoformat())) + "\n")
+                stream.write(json.dumps(_test_flow_event(datetime.now(timezone.utc).isoformat())) + "\n")
             for record in replay_records:
                 if callable(record):
                     record = record()
@@ -875,11 +878,14 @@ def _probe_runtime(tmp_path, monkeypatch, *, replay_records=(), post_stats=(11, 
     monkeypatch.setattr(runtime_module, "_run", fake_run)
     appended = False
 
+    original_sleep = runtime_module.time.sleep
+
     def fake_sleep(_seconds):
         nonlocal appended
         if not appended and post_stats is not None:
             appended = True
-            timestamp = datetime.now(timezone.utc) + timedelta(milliseconds=10)
+            original_sleep(0.001)
+            timestamp = datetime.now(timezone.utc)
             with eve.open("a", encoding="utf-8") as stream:
                 stream.write(json.dumps(_stats_event(timestamp.isoformat(), *post_stats)) + "\n")
 
@@ -915,7 +921,7 @@ def test_global_counters_without_correlated_flow_do_not_prove_probe_traffic(monk
                 flow["src_port"] = 49999
                 stream.write(json.dumps(flow) + "\n")
         # The helper's first poll also appends the post-replay stats record.
-        stats = _stats_event((datetime.now(timezone.utc) + timedelta(milliseconds=10)).isoformat(), 11, 11)
+        stats = _stats_event(datetime.now(timezone.utc).isoformat(), 11, 11)
         with eve.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps(stats) + "\n")
 

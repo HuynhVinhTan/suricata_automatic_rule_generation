@@ -52,19 +52,27 @@ def _event(event_type, *, timestamp=None, counters=(10, 10), flow_id=71,
 
 
 def _probe(tmp_path, monkeypatch, *, case="N1", label="NORMAL", records=(),
-           timeout=0.03, slow_replay=0.0, global_deadline=None, replay_counters=(12, 12)):
+           timeout=0.03, slow_replay=0.0, global_deadline=None, replay_counters=(12, 12),
+           initial_stats=True, stats_interval=2):
     pcap = tmp_path / f"{case}.pcap"
     pcap.write_bytes(_pcap_tcp())
     digest = hashlib.sha256(pcap.read_bytes()).hexdigest()
     eve = tmp_path / "eve.json"
-    baseline1 = _event("stats", timestamp=(datetime.now(timezone.utc) - timedelta(seconds=2)).isoformat())
-    eve.write_text(json.dumps(baseline1) + "\n", encoding="utf-8")
+    if initial_stats:
+        baseline1 = _event("stats", timestamp=(datetime.now(timezone.utc) - timedelta(seconds=2)).isoformat())
+        eve.write_text(json.dumps(baseline1) + "\n", encoding="utf-8")
+    else:
+        eve.write_text("", encoding="utf-8")
+    config = tmp_path / "suricata.yaml"
+    config.write_text(f"stats:\n  enabled: true\n  interval: {stats_interval}\n", encoding="utf-8")
     runtime = object.__new__(IsolatedSuricataRuntime)
     runtime.logdir = tmp_path
+    runtime.config = config
     runtime.tcpreplay = "tcpreplay"
     runtime.sid = 9103005
     runtime.deadline_monotonic = global_deadline
     runtime.probe_results = []
+    runtime._last_probe_stats = None
     runtime._last_attack_eve = ""
     runtime._check_deadline = lambda: None
     runtime.probe_plan = ({
@@ -81,8 +89,9 @@ def _probe(tmp_path, monkeypatch, *, case="N1", label="NORMAL", records=(),
             sleeps["clock"][0] += slow_replay
         # Stats emitted while replay is in progress do not close the post-replay
         # evidence window.
+        counters = replay_counters() if callable(replay_counters) else replay_counters
         with eve.open("a", encoding="utf-8") as stream:
-            stream.write(json.dumps(_event("stats", counters=replay_counters)) + "\n")
+            stream.write(json.dumps(_event("stats", counters=counters)) + "\n")
         return SimpleNamespace(returncode=0, stdout="")
 
     def fake_sleep(seconds):
@@ -124,6 +133,125 @@ def test_latest_pre_replay_stats_record_is_the_baseline(monkeypatch, tmp_path):
     result = runtime.probe_results[-1]
     assert result["counter_baseline"] == {"capture.kernel_packets": 20, "decoder.pkts": 20}
     assert result["counter_baseline_eve_offset"] > 0
+    assert result["baseline_source"] == "eve_history"
+    assert result["stats_interval_seconds"] == 2
+    assert result["baseline_max_age_seconds"] == 4
+
+
+def test_effective_config_stats_interval_is_required_and_read_from_yaml(tmp_path):
+    runtime = object.__new__(IsolatedSuricataRuntime)
+    runtime.config = tmp_path / "suricata.yaml"
+    runtime.config.write_text("stats:\n  enabled: true\n  interval: 7\n", encoding="utf-8")
+
+    assert runtime._configured_stats_interval() == 7
+
+
+def test_stale_pre_replay_stats_waits_for_a_fresh_record(monkeypatch, tmp_path):
+    fresh_counts = (20, 20)
+
+    def delayed_stats(count):
+        if count == 1:
+            return (_event("stats", counters=fresh_counts),)
+        if count == 2:
+            return (_event("flow"), _event("stats", counters=(22, 22)))
+        return ()
+
+    runtime, pcap, _, sleeps = _probe(
+        tmp_path, monkeypatch, records=delayed_stats, replay_counters=(21, 21),
+    )
+    eve = runtime.logdir / "eve.json"
+    stale = _event("stats", timestamp=(datetime.now(timezone.utc) - timedelta(seconds=10)).isoformat())
+    eve.write_text(json.dumps(stale) + "\n", encoding="utf-8")
+
+    assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="N1", label="NORMAL") is True
+    result = runtime.probe_results[-1]
+    assert sleeps["count"] > 1
+    assert result["counter_baseline"] == {"capture.kernel_packets": 20, "decoder.pkts": 20}
+    assert result["baseline_source"] == "fresh_eve_record"
+
+
+def test_missing_pre_replay_stats_fails_after_bounded_wait(monkeypatch, tmp_path):
+    runtime, pcap, _, _ = _probe(
+        tmp_path, monkeypatch, initial_stats=False, records=(), timeout=0.01,
+    )
+    monkeypatch.setattr(observer, "PROBE_BASELINE_SECONDS", 0.01)
+
+    assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="N1", label="NORMAL") is False
+    assert runtime.probe_results[-1]["failure_reason"] == "valid fresh pre-replay stats baseline was not observed"
+
+
+def test_future_pre_replay_stats_is_rejected(monkeypatch, tmp_path):
+    runtime, pcap, eve, _ = _probe(tmp_path, monkeypatch)
+    future = _event("stats", timestamp=(datetime.now(timezone.utc) + timedelta(seconds=5)).isoformat())
+    eve.write_text(json.dumps(future) + "\n", encoding="utf-8")
+
+    assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="N1", label="NORMAL") is False
+    assert "future" in runtime.probe_results[-1]["failure_reason"]
+
+
+def test_subsequent_probe_reuses_fresh_post_replay_stats(monkeypatch, tmp_path):
+    state = {"counter": 10}
+    scheduled_sleep = {"count": 1}
+
+    def replay_counts():
+        state["counter"] += 10
+        return (state["counter"], state["counter"])
+
+    def flow_and_stats(count):
+        if count != scheduled_sleep["count"]:
+            return ()
+        scheduled_sleep["count"] = -1
+        state["counter"] += 1
+        return (_event("flow"), _event("stats", counters=(state["counter"], state["counter"])))
+
+    runtime, pcap, _, sleeps = _probe(
+        tmp_path, monkeypatch, records=flow_and_stats, replay_counters=replay_counts,
+        timeout=0.03,
+    )
+    assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="N1", label="NORMAL") is True, runtime.probe_results[-1].get("failure_reason")
+    prior_success = dict(runtime._last_probe_stats)
+    scheduled_sleep["count"] = sleeps["count"] + 1
+    runtime.probe_plan = runtime.probe_plan + ({
+        **runtime.probe_plan[0], "case": "N2", "label": "NORMAL", "expected_alert": False,
+    },)
+
+    assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="N2", label="NORMAL") is True
+    assert runtime.probe_results[-1]["baseline_source"] == "previous_probe"
+    assert runtime.probe_results[-1]["counter_baseline"] == prior_success["counters"]
+
+
+def test_first_and_subsequent_rollback_probes_reuse_fresh_stats(monkeypatch, tmp_path):
+    state = {"counter": 10}
+    scheduled_sleep = {"count": 1}
+
+    def replay_counts():
+        state["counter"] += 10
+        return (state["counter"], state["counter"])
+
+    def flow_and_stats(count):
+        if count != scheduled_sleep["count"]:
+            return ()
+        scheduled_sleep["count"] = -1
+        state["counter"] += 1
+        return (_event("flow"), _event("stats", counters=(state["counter"], state["counter"])))
+
+    runtime, pcap, _, sleeps = _probe(
+        tmp_path, monkeypatch, records=flow_and_stats, replay_counters=replay_counts,
+        timeout=0.03,
+    )
+    assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="N1", label="NORMAL") is True
+    runtime.probe_plan = runtime.probe_plan + tuple({
+        **runtime.probe_plan[0], "case": case, "label": "NORMAL", "expected_alert": False,
+    } for case in ("R1", "R2"))
+
+    scheduled_sleep["count"] = sleeps["count"] + 1
+    assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="R1", label="NORMAL", phase="rollback") is True, runtime.probe_results[-1].get("failure_reason")
+    assert runtime.probe_results[-1]["baseline_source"] == "previous_probe"
+    first_rollback = dict(runtime._last_probe_stats)
+    scheduled_sleep["count"] = sleeps["count"] + 1
+    assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="R2", label="NORMAL", phase="rollback") is True, runtime.probe_results[-1].get("failure_reason")
+    assert runtime.probe_results[-1]["baseline_source"] == "previous_probe"
+    assert runtime.probe_results[-1]["counter_baseline"] == first_rollback["counters"]
 
 
 def test_attack_waits_for_late_matching_flow_and_candidate_alert(monkeypatch, tmp_path):
@@ -183,13 +311,14 @@ def test_candidate_alert_from_wrong_flow_fails_closed(monkeypatch, tmp_path):
     assert "unrelated" in runtime.probe_results[-1]["failure_reason"]
 
 
-def test_alert_timestamp_outside_observation_window_is_ignored(monkeypatch, tmp_path):
+def test_future_alert_timestamp_fails_closed(monkeypatch, tmp_path):
     future = _event("alert", timestamp=(datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat())
     runtime, pcap, _, _ = _probe(
         tmp_path, monkeypatch,
         records=lambda count: (_event("flow"), _event("stats", counters=(13, 13)), future) if count == 1 else (),
     )
-    assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="N1", label="NORMAL") is True
+    assert runtime._pcap_probe_impl(pcap, expect_alert=False, case="N1", label="NORMAL") is False
+    assert runtime.probe_results[-1]["failure_reason"] == "EVE timestamp is in the future"
     assert runtime.probe_results[-1]["candidate_alerts"] == 0
 
 

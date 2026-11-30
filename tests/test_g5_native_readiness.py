@@ -56,6 +56,7 @@ def test_effective_observer_config_emits_flow_evidence_with_bounded_isolated_tim
 
     eve = configuration["outputs"][0]["eve-log"]
     assert {"alert", "flow", "stats"}.issubset(set(eve["types"]))
+    assert configuration["stats"]["interval"] == 8
     tcp_timeouts = configuration["flow-timeouts"]["tcp"]
     assert all(tcp_timeouts[state] == 5 for state in ("new", "established", "closed"))
     assert all(tcp_timeouts[f"emergency-{state}"] == 5 for state in ("new", "established", "closed"))

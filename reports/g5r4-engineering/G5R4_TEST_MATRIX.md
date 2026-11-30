@@ -1,34 +1,37 @@
 # G5R4 test matrix
 
-## Executed suites
+## Executed verification
 
-| Area | Test command / files | Result |
-|---|---|---|
-| Active ruleset/socket regression | `tests/test_g5r4_active_ruleset_regression.py` | Included in final focused and full runs; synthetic socket fixtures |
-| Isolated runtime and startup readiness | `tests/test_isolated_runtime_preflight.py`, `tests/test_g5_native_readiness.py` | PASS |
-| Frozen candidate bridge and evidence | `tests/test_g5_frozen_candidate_bridge.py`, `tests/test_rst_evidence.py` | PASS |
-| Privilege separation and ACLs | `tests/test_g5_privilege_separation.py` | PASS; POSIX `/proc` case skipped on Windows |
-| EVE observer | `tests/test_g5_probe_observer_hardening.py` | 12 passed in focused run |
-| Lifecycle and rollback | `tests/test_rule_lifecycle.py`, `tests/test_rule_lifecycle_integration.py` | PASS |
-| All focused areas above | `PYTHONPATH=src python -m pytest -q` with the nine focused files | **174 passed, 4 skipped** |
-| Full offline suite | `PYTHONPATH=src python -m pytest -q` | **736 passed, 51 skipped in 171.10 seconds** |
-| Syntax compilation | `python -m compileall -q backend src scripts tests` | PASS |
-| Whitespace | `git diff --check` | PASS |
-| YAML/JSON used by the run | Python `yaml.safe_load` across tracked configs/infrastructure YAML; JSON parse of both final-closeout manifests | PASS |
+| Area | Command/files | Result |
+|---|---|---:|
+| Focused lifecycle, ruleset, native-readiness, evidence, ACL, and observer regression set | `PYTHONPATH=src python -m pytest -q` over the nine G5R4-focused test files | **180 passed, 4 skipped** |
+| Complete offline suite | `PYTHONPATH=src python -m pytest -q` | **742 passed, 51 skipped in 154.85 seconds** |
+| Python syntax compilation | `python -m compileall -q backend src scripts tests` | PASS |
+| Whitespace validation | `git diff --check` | PASS |
 
-## Active ruleset cases
+## Observer cases
 
 | Case | Expected behavior | Result |
 |---|---|---|
-| Empty ruleset baseline | 0 loaded, failed, skipped | PASS in synthetic Suricata 8.0.3-shaped response fixture |
-| Candidate installation | Exact file digest and 1/0/0 counts | PASS in synthetic socket harness |
-| Reload failure | Reject activation and preserve failure diagnostic | PASS; rollback then verifies empty ruleset in harness |
-| Rollback | Empty file and 0/0/0 runtime count | PASS in synthetic harness and lifecycle tests |
-| Malformed socket JSON | Raise and fail closed | PASS |
-| Permission-denied socket command | Raise and retain explicit diagnostic | PASS |
-| Wrong count (zero or multiple) | Refuse exact-one activation | PASS |
-| Native 8.0.3 daemon/socket integration | Exercise actual binary, filesystem ownership, ACL, service identity and reload | BLOCKED: no `suricata` or `suricatasc` binary in this Windows environment |
+| Effective stats interval | Generated isolated YAML writes Suricata 8.0.3's 8-second default; runtime reads effective YAML | PASS offline |
+| Fresh prior stats | Latest complete valid pre-replay record within 2 intervals is used | PASS |
+| Stale prior stats | Wait for a fresh record within the existing 15-second baseline bound | PASS |
+| Missing pre-replay stats | Fail closed after bounded wait | PASS |
+| Future timestamp | Reject pre-replay and observation records | PASS |
+| Counter reset | Reject regressing stats counters | PASS |
+| First probe | Acquire a valid baseline and keep full 15-second observation | PASS offline |
+| Subsequent probe | Reuse the latest successful post-replay stats sample when fresh | PASS |
+| First rollback probe | Reuse fresh successful active-probe baseline if within freshness window | PASS |
+| Subsequent rollback probes | Reuse the latest successful rollback-probe stats sample | PASS |
+| PCAP/EVE correlation | Preserve complete tuple and flow-ID correlation | PASS offline |
 
-## Observer and lifecycle cases
+## Ruleset and native integration
 
-Fresh offsets, stale timestamps, delayed records, alert/flow tuple and flow-ID correlation, partial JSONL, counter resets, missing flow proof, probe-specific alerts, mandatory rollback after failed verification, empty post-rollback state, child cleanup, ACL transaction rollback, path confinement, socket length and production snapshot checks are covered by the focused suites. Offline fakes do not substitute for native runtime evidence.
+| Case | Result |
+|---|---|
+| Empty baseline 0/0/0, exact candidate 1/0/0, then empty rollback 0/0/0 | PASS with synthetic socket fixtures only |
+| Wrong counts, malformed response, reload failure diagnostics | PASS offline |
+| Native Suricata 8.0.3 empty → candidate → empty reload | **BLOCKED**: no installed Suricata/suricatasc; Docker engine unavailable; no captured native response |
+| Full active and rollback PCAP replay cohort | **NOT RUN**: no VM/runtime activity and frozen PCAP files unavailable |
+
+The native integration status does not derive from the synthetic fixtures. No native output is claimed.

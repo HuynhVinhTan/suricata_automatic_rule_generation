@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import socket
@@ -155,6 +156,14 @@ def generate_effective_suricata_configuration(
     for event_type in ("alert", "flow", "stats"):
         if event_type not in configured_types:
             event_types.append(event_type)
+
+    stats = configuration.setdefault("stats", {})
+    if not isinstance(stats, dict):
+        raise ValueError("Isolated stats configuration is invalid")
+    # Suricata 8.0.3 emits statistics every 8 seconds by default. Make that
+    # cadence explicit in the generated config so observer freshness can be
+    # based on the actual runtime setting rather than an implicit assumption.
+    stats.setdefault("interval", 8)
 
     flow_timeouts = configuration.setdefault("flow-timeouts", {})
     if not isinstance(flow_timeouts, dict):
@@ -379,6 +388,7 @@ class IsolatedSuricataRuntime:
         self.primary_failure_reason = None
         self._last_attack_eve = ""
         self.probe_results = []
+        self._last_probe_stats = None
         self._preflight()
 
     def _check_deadline(self):
@@ -870,6 +880,18 @@ class IsolatedSuricataRuntime:
             counters[name] = value
         return counters
 
+    def _configured_stats_interval(self) -> float:
+        """Read the effective YAML stats cadence used to bound EVE freshness."""
+        try:
+            configuration = yaml.safe_load(Path(self.config).read_text(encoding="utf-8"))
+        except (OSError, UnicodeError, yaml.YAMLError) as exc:
+            raise ValueError("effective Suricata configuration is unavailable for stats freshness") from exc
+        stats = configuration.get("stats") if isinstance(configuration, dict) else None
+        interval = stats.get("interval") if isinstance(stats, dict) else None
+        if type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0:
+            raise ValueError("effective Suricata stats.interval must be a finite positive number")
+        return float(interval)
+
     @staticmethod
     def _pcap_flow_set(path: Path):
         """Return canonical bidirectional IPv4 TCP/UDP flows from a classic PCAP."""
@@ -945,6 +967,8 @@ class IsolatedSuricataRuntime:
             "evidence_correlation_id": None,
             "counter_baseline": None, "counter_delta": None,
             "counter_baseline_eve_offset": None,
+            "baseline_source": None, "baseline_age_seconds": None,
+            "stats_interval_seconds": None, "baseline_max_age_seconds": None,
             "eve_offset_start": None, "eve_offset_end": None,
             "replay_started_at": None, "replay_ended_at": None,
             "observation_started_at": None,
@@ -960,6 +984,10 @@ class IsolatedSuricataRuntime:
             planned = next((item for item in self.probe_plan if item.get("case") == case), None)
             if planned is None or planned.get("pcap_sha256") != result["pcap_sha256"]:
                 raise ValueError("probe PCAP does not match frozen probe plan")
+            stats_interval = self._configured_stats_interval()
+            max_stats_age = stats_interval * 2.0
+            result["stats_interval_seconds"] = stats_interval
+            result["baseline_max_age_seconds"] = max_stats_age
             baseline_deadline = time.monotonic() + PROBE_BASELINE_SECONDS
             if self.deadline_monotonic is not None:
                 baseline_deadline = min(baseline_deadline, self.deadline_monotonic)
@@ -967,42 +995,88 @@ class IsolatedSuricataRuntime:
             baseline_record = None
             last_baseline_time = None
             last_baseline_counters = None
+            baseline_source = "eve_history"
+            cached = getattr(self, "_last_probe_stats", None)
+            if cached is not None:
+                try:
+                    cached_time = self._eve_timestamp({"timestamp": cached["timestamp"]})
+                    cached_counters = cached["counters"]
+                    cached_offset = cached["eve_offset"]
+                except (KeyError, TypeError, ValueError) as exc:
+                    raise ValueError("cached post-replay stats baseline is malformed") from exc
+                eve_size = eve.stat().st_size if eve.is_file() else -1
+                if type(cached_offset) is not int or cached_offset < 0 or cached_offset > eve_size:
+                    raise ValueError("EVE file changed after the cached probe baseline")
+                now_utc = datetime.now(timezone.utc)
+                if cached_time > now_utc:
+                    raise ValueError("cached stats timestamp is in the future")
+                if not isinstance(cached_counters, dict) or set(cached_counters) != {
+                    "capture.kernel_packets", "decoder.pkts",
+                } or any(type(value) is not int or value < 0 for value in cached_counters.values()):
+                    raise ValueError("cached post-replay stats counters are malformed")
+                cursor = cached_offset
+                last_baseline_time, last_baseline_counters = cached_time, cached_counters
+                if (now_utc - cached_time).total_seconds() <= max_stats_age:
+                    baseline_record = (cached_time, cached_counters, cached_offset)
+                    baseline_source = "previous_probe"
+                else:
+                    baseline_source = "fresh_eve_record"
+
+            def consume_baseline_records(records):
+                nonlocal baseline_record, last_baseline_time, last_baseline_counters, baseline_source
+                for record, record_end in records:
+                    counters = self._stats_counters(record)
+                    if counters is None:
+                        continue
+                    stats_time = self._eve_timestamp(record)
+                    now_utc = datetime.now(timezone.utc)
+                    if stats_time > now_utc:
+                        raise ValueError("pre-replay stats timestamp is in the future")
+                    if last_baseline_time is not None and (
+                        stats_time < last_baseline_time
+                        or any(counters[key] < last_baseline_counters[key] for key in counters)
+                    ):
+                        raise ValueError("pre-replay Suricata counters reset or timestamp regressed")
+                    prior_is_stale = baseline_record is not None and (
+                        now_utc - baseline_record[0]
+                    ).total_seconds() > max_stats_age
+                    if cached is not None or prior_is_stale or baseline_source == "fresh_eve_record":
+                        baseline_source = "fresh_eve_record"
+                    last_baseline_time, last_baseline_counters = stats_time, counters
+                    baseline_record = (stats_time, counters, record_end)
+
             while time.monotonic() < baseline_deadline:
                 if not eve.is_file():
                     raise ValueError("EVE file is missing")
                 records, cursor, _ = self._eve_records(eve, cursor)
-                for record, record_end in records:
-                    counters = self._stats_counters(record)
-                    if counters is not None:
-                        stats_time = self._eve_timestamp(record)
-                        if last_baseline_time is not None and (
-                            stats_time < last_baseline_time
-                            or any(counters[key] < last_baseline_counters[key] for key in counters)
-                        ):
-                            raise ValueError("pre-replay Suricata counters reset or timestamp regressed")
-                        last_baseline_time, last_baseline_counters = stats_time, counters
-                        baseline_record = (stats_time, counters, record_end)
-                if baseline_record is None:
-                    time.sleep(min(0.1, max(0.0, baseline_deadline - time.monotonic())))
-                else:
-                    # Re-drain immediately before replay so the selected baseline
-                    # is the latest complete valid pre-replay stats sample.
+                consume_baseline_records(records)
+                now_utc = datetime.now(timezone.utc)
+                fresh = baseline_record is not None and (
+                    now_utc - baseline_record[0]
+                ).total_seconds() <= max_stats_age
+                if fresh:
+                    # Drain once more immediately before replay so the baseline
+                    # is the newest complete valid pre-replay sample available.
                     latest, cursor, _ = self._eve_records(eve, cursor)
-                    for record, record_end in latest:
-                        counters = self._stats_counters(record)
-                        if counters is not None:
-                            stats_time = self._eve_timestamp(record)
-                            if stats_time < last_baseline_time or any(counters[k] < last_baseline_counters[k] for k in counters):
-                                raise ValueError("pre-replay Suricata counters reset or timestamp regressed")
-                            last_baseline_time, last_baseline_counters = stats_time, counters
-                            baseline_record = (stats_time, counters, record_end)
+                    consume_baseline_records(latest)
+                    now_utc = datetime.now(timezone.utc)
+                    fresh = baseline_record is not None and (
+                        now_utc - baseline_record[0]
+                    ).total_seconds() <= max_stats_age
+                if fresh:
                     break
+                time.sleep(min(0.1, max(0.0, baseline_deadline - time.monotonic())))
             if baseline_record is None:
-                raise ValueError("valid pre-replay stats baseline was not observed")
+                raise ValueError("valid fresh pre-replay stats baseline was not observed")
             baseline_time, baseline, baseline_eve_offset = baseline_record
             replay_start = datetime.now(timezone.utc)
             if baseline_time > replay_start:
                 raise ValueError("pre-replay stats timestamp is in the future")
+            baseline_age = (replay_start - baseline_time).total_seconds()
+            if baseline_age > max_stats_age:
+                raise ValueError("pre-replay stats baseline exceeded freshness limit")
+            result["baseline_source"] = baseline_source
+            result["baseline_age_seconds"] = baseline_age
             result["counter_baseline"] = dict(baseline)
             result["counter_baseline_eve_offset"] = baseline_eve_offset
             result["replay_started_at"] = replay_start.isoformat()
@@ -1018,6 +1092,8 @@ class IsolatedSuricataRuntime:
             result["observation_started_at"] = replay_end.isoformat()
             cursor = result["eve_offset_start"]
             traffic_stats = None
+            traffic_stats_time = None
+            traffic_stats_offset = None
             previous_counters = baseline
             matched_flows = set()
             flow_ids = {}
@@ -1030,12 +1106,16 @@ class IsolatedSuricataRuntime:
                     # An undated EVE record cannot safely be classified as stale
                     # or as belonging to this probe, so reject the observation.
                     timestamp = self._eve_timestamp(record)
+                    if timestamp > datetime.now(timezone.utc):
+                        raise ValueError("EVE timestamp is in the future")
                     if stats_counters is not None and timestamp >= replay_start:
                         if any(stats_counters[key] < previous_counters[key] for key in previous_counters):
                             raise ValueError("Suricata counters reset during probe observation")
                         previous_counters = stats_counters
                         if timestamp > replay_end:
                             traffic_stats = stats_counters
+                            traffic_stats_time = timestamp
+                            traffic_stats_offset = record_end
                     flow_tuple = self._eve_flow_tuple(record)
                     flow_id = record.get("flow_id")
                     if record.get("event_type") == "flow" and timestamp is not None and timestamp > replay_start and flow_tuple in expected_flows and type(flow_id) is int:
@@ -1084,6 +1164,11 @@ class IsolatedSuricataRuntime:
             result["failure_reason"] = None
             result["result"] = True
             result["outcome"] = "PASS"
+            self._last_probe_stats = {
+                "timestamp": traffic_stats_time.isoformat(),
+                "counters": dict(traffic_stats),
+                "eve_offset": traffic_stats_offset,
+            }
             if expect_alert:
                 self._last_attack_eve = sha256_file(eve)
             return True
