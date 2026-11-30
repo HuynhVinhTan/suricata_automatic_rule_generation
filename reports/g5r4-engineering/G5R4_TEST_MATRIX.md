@@ -57,19 +57,22 @@ The WSL build stop reason was concrete: no compiler/Cargo or installed direct bu
 | Disk | `/tmp` tmpfs, approximately 1.3 GiB free | PREFLIGHT PASS |
 | Production guard baseline | Config/rules hashes match pinned values; service, timer and sender-unit states match; main PID identified | PREFLIGHT PASS |
 | Test namespace / scratch | No preexisting G5R4 namespace or scratch directory | PREFLIGHT PASS |
-| Owner permission | Approval for namespace mutation and temporary process not yet received | BLOCKED; native run not started |
-| Native `ruleset-stats`, reloads and raw socket response | No command executed; no namespace/process created | NOT RUN |
+| Owner permission | Explicit approval for exact candidate and isolated VM1 test received | PASS |
+| Namespace setup/teardown | `g5r4n-53fe7032`; loopback only, no IPv4/IPv6 routes; delete command exit 0; no namespace remains | PASS |
+| Child harness invocation | `sudo -n ip netns exec ...` exited 1 with `sudo: interactive authentication is required` | BLOCKED before Suricata startup |
+| Production invariants | YAML/rules hashes, unit states, production PID 1587, and named namespace inventory match before/after | PASS |
+| Native `ruleset-stats`, reloads and raw socket response | Suricata child never started; no `suricatasc` command executed | NOT RUN |
 | Exact candidate native load | SHA is pinned in runner, but native reload awaits explicit approval that names this SHA | BLOCKED |
 | Native rollback/timing | No native reload samples yet | BLOCKED |
 | PCAP replay, runtime authorization, signed attempt | Prohibited in this stage / not performed | NOT RUN |
 
 ## Updated harness regression coverage
 
-The focused `tests/test_native_suricata803_vm1_isolation.py` covers explicit owner scope, candidate hash approval, synthetic-only scope isolation, workdir guard, loopback-only/no-route topology, exact binary/path/hash and child PID/argv/namespace identity, post-cleanup production inventory, and fail-closed native socket parsing. **17 passed.** The harness itself has not been run natively pending Owner approval.
+The focused `tests/test_native_suricata803_vm1_isolation.py` covers explicit owner scope, candidate hash approval, synthetic-only scope isolation, workdir guard, loopback-only/no-route topology, exact binary/path/hash and child PID/argv/namespace identity, post-cleanup production inventory, fail-closed native socket parsing, and child process group/session behavior. **18 passed.** The approved native attempt exercised namespace setup and cleanup but stopped before Suricata startup.
 
 | Verification | Command | Current result |
 |---|---|---:|
-| Full offline suite | PowerShell `$env:PYTHONPATH='src'` then `python -m pytest -q` | **780 passed, 51 skipped** |
+| Full offline suite | PowerShell `$env:PYTHONPATH='src'` then `python -m pytest -q` | **781 passed, 51 skipped** |
 | Compilation | `python -m compileall -q backend src scripts tests` | **PASS** |
 | Whitespace | `git diff --check` | **PASS**; only Git LF/CRLF normalization warnings |
 
@@ -82,6 +85,6 @@ G5R4_NATIVE_SOCKET_CONTRACT_PASS=BLOCKED
 G5R4_EXACT_CANDIDATE_NATIVE_LOAD=BLOCKED
 G5R4_NATIVE_ROLLBACK_PASS=BLOCKED
 G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
-G5R4_OFFLINE_TESTS_PASS=TRUE (780 passed, 51 skipped)
+G5R4_OFFLINE_TESTS_PASS=TRUE (781 passed, 51 skipped)
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```

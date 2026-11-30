@@ -24,13 +24,25 @@ The historical failed attempt's `runtime-failure.json`, `runtime-diagnostics.jso
 - Production YAML SHA256 `6224bc7d0bc04d97c4282f54a71e0736341341aa82c530fe22aed3da28814d72` and rules SHA256 `30d7a02cd85f7f7544231a91008a20dedbb15ff0e11ca388ac07aa8d564bf36b` match the runner's pinned baseline.
 - `suricata.service=active`, `suricata-ai-send.timer=active`, `suricata-ai-send.service=inactive`; the existing production daemon is PID 1587. No named network namespaces or G5R4 temporary directories were present at preflight.
 - The timer schedule is checked again before a future test; the runner refuses to start inside the test-plus-teardown exclusion window. It will not disable the timer.
-- No package installation, production change, namespace creation, temporary Suricata process, socket query, PCAP replay, authorization, or runtime attempt occurred. The approval gate remains unmet.
+- During this read-only preflight, there was no package installation, production change, namespace creation, temporary Suricata process, socket query, PCAP replay, authorization, or runtime attempt. Owner approval was obtained later; the authorized attempt and its namespace cleanup are recorded below.
+
+## Approved VM1 attempt and harness root cause
+
+Owner approval was received for the native test including exact candidate SHA256 `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49`.
+
+At `2026-11-30T16:31:20Z`, the runner verified the production baseline and created disposable namespace `g5r4n-53fe7032`. Its topology snapshot showed only `lo` with `127.0.0.1/8` and `::1/128`, and empty IPv4/IPv6 route tables. The runner then failed before Suricata startup: the nested `sudo -n ip netns exec ...` child exited 1 with stderr `sudo: interactive authentication is required`. No temporary Suricata process, Unix socket, native ruleset-stats response, candidate reload, rollback reload, or timing sample was produced.
+
+The outer process deleted the namespace successfully. Its before/after checks show production PID 1587, service states, YAML/rules hashes, and named namespace inventory unchanged. No namespace or runner process remains, and the VM staging inputs plus empty test directory were removed after the failure summary was copied to local temporary storage outside Git.
+
+The private failure summary is `%TEMP%\g5r4-native-attempt-4cb2ca5\native-integration-summary.json` (SHA256 `b94ebc09a30f3e60b063cd8b30b7ed4312bc604777807d857230fc8e299476ba`). It contains the failed nested-sudo command and successful namespace cleanup evidence; it contains no native socket response.
+
+The harness root cause is the namespace child being launched with `start_new_session=True`. The child then invoked `sudo -n` from a new session and could not use the SSH terminal-bound sudo authentication. The runner now uses a separate process group while retaining the caller's session (`os.setpgrp` via `preexec_fn`); a regression test checks that launch contract. This correction has offline verification only and has not been retried natively.
 
 ## Native harness review
 
 `scripts/test_native_suricata803_ruleset_reload.py` is a disposable, explicitly approved-scope runner. Before any namespace mutation it requires noninteractive sudo, matching production hashes/service states, a safe timer window, and a clean process/namespace inventory. It creates a fresh `/tmp/g5r4-native-integration-*` directory and one generated network namespace with only loopback and no routes. It keeps config, rule, Unix socket, PID, and logs under that directory, and checks the exact Suricata process PID, executable, argv, and namespace.
 
-The harness now pins the read-only preflighted `/usr/bin/suricata` and `/usr/bin/suricatasc` SHA256 identities. It requires an explicit Owner-approved scope; exact-candidate mode additionally requires approval naming the exact rule SHA256. Synthetic-only approval cannot test or claim the exact candidate. Commands and total sequence are bounded; cleanup and production-state checks are recorded. No real socket output or native timing exists because the Owner has not approved this run.
+The harness pins the read-only preflighted `/usr/bin/suricata` and `/usr/bin/suricatasc` SHA256 identities. It requires an explicit Owner-approved scope; exact-candidate mode additionally requires approval naming the exact rule SHA256. Synthetic-only approval cannot test or claim the exact candidate. Commands and total sequence are bounded; cleanup and production-state checks are recorded. No actual Suricata socket output or native timing exists because the approved attempt stopped at the child sudo boundary.
 
 ## Offline observer and deadline implementation
 
@@ -54,4 +66,4 @@ G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 
 Offline flags refer only to code and regression contracts. Native socket behavior, exact candidate native loading, native rollback, measured end-to-end activation feasibility, and runtime acceptance remain unestablished. Do not create a new authorization or signed runtime attempt.
 
-Current offline verification: focused VM1 isolation regressions **17 passed**; full suite **780 passed, 51 skipped**; compileall and `git diff --check` passed.
+Current offline verification: focused VM1 isolation regressions **18 passed**; full suite **781 passed, 51 skipped**; compileall and `git diff --check` passed.

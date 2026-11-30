@@ -172,6 +172,15 @@ def test_production_process_inventory_must_match_after_namespace_cleanup():
     assert not harness._production_process_inventory_unchanged(before, after)
 
 
+def test_namespace_child_gets_own_process_group_without_leaving_sudo_tty_session(monkeypatch):
+    set_process_group = object()
+    monkeypatch.setattr(harness.os, "setpgrp", set_process_group, raising=False)
+    options = harness._process_group_options(platform_name="posix")
+
+    assert options == {"preexec_fn": set_process_group}
+    assert "start_new_session" not in options
+
+
 def test_child_identity_rejects_wrong_namespace():
     with pytest.raises(RuntimeError, match="private network namespace"):
         harness._validate_child_identity(

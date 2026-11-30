@@ -247,6 +247,14 @@ def _production_process_inventory_unchanged(before, after):
     return all(before.get(key) == after.get(key) for key in keys)
 
 
+def _process_group_options(platform_name=None):
+    platform_name = os.name if platform_name is None else platform_name
+    if platform_name == "posix":
+        # Keep the caller's controlling TTY so sudo's interactive auth ticket is usable.
+        return {"preexec_fn": os.setpgrp}
+    return {"creationflags": getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)}
+
+
 def _check_timer_window(test_seconds: float, *, deadline=None):
     record = _run(
         ["systemctl", "show", "--property=NextElapseUSecRealtime", "--value", "suricata-ai-send.timer"],
@@ -705,7 +713,7 @@ def _run_parent(args):
         started = time.monotonic_ns()
         child = subprocess.Popen(
             command, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, start_new_session=True,
+            text=True, **_process_group_options(),
         )
         try:
             stdout, stderr = child.communicate(timeout=args.deadline_seconds + TEARDOWN_SECONDS)

@@ -2,9 +2,9 @@
 
 ## Verdict
 
-**Exact frozen evidence is recovered and integrity-verified. VM1 has a suitable installed Suricata 8.0.3, and the disposable native harness is prepared. Native execution is awaiting explicit Owner approval. Runtime acceptance is NOT_RUN.** PR #5 remains OPEN/DRAFT. No Owner authorization, nonce, or attempt was created.
+**Exact frozen evidence is recovered and integrity-verified. VM1 has a suitable installed Suricata 8.0.3. Owner approved the exact-candidate native test, but its first attempt stopped at nested sudo before Suricata startup. Runtime acceptance is NOT_RUN.** PR #5 remains OPEN/DRAFT. No runtime authorization, nonce, or attempt was created.
 
-The only VM1 actions in this gate were read-only preflight checks over the verified key-only SSH alias. Earlier evidence recovery copied exact candidate/manifest/rule/PCAP evidence from VM1; VM3 was queried read-only for model/calibration hashes and VM2 received an identity check. No PCAP was replayed, no VM configuration or rules were changed, and no production state was modified.
+VM1 preflight used the verified key-only SSH alias. After explicit Owner approval, the test uploaded temporary runner/rule files, created and removed one isolated namespace, then removed all remote staging and test files. Earlier evidence recovery copied the exact candidate/manifest/rule/PCAP evidence from VM1; VM3 was queried read-only for model/calibration hashes and VM2 received an identity check. No PCAP was replayed, no VM configuration or rules were changed, and production state remained unchanged.
 
 ## Exact evidence integrity
 
@@ -47,7 +47,7 @@ The WSL build is blocked by missing offline packages; the mission explicitly dir
 
 The harness uses a fresh `/tmp/g5r4-native-integration-*` work directory and generated netns with only loopback and no routes. It separates config/rules/socket/PID/logs, checks the exact child executable/argv/PID/netns, bounds subprocesses, and checks process, socket, PID file, namespace and production state on cleanup. It refuses to run if the send timer falls inside its test-plus-cleanup window. The exact VM binary paths and SHA256 values are pinned in the runner.
 
-**Owner approval is still required before creating a namespace or starting the temporary Suricata process.** No namespace was created, no temporary process or socket query ran, no production state was modified, and no PCAP was replayed. Therefore no actual native response or native timing sample exists. Exact candidate native-load status remains BLOCKED pending explicit approval naming SHA256 `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49`.
+Owner approved exact candidate rule SHA256 `171c1405ad7019feebf588039a1479ceb70a3596b607e1ff122bb87667babb49`. The first attempt created an isolated namespace with only loopback and no routes, then stopped because the nested `sudo -n ip netns exec ...` child reported `sudo: interactive authentication is required`. No temporary Suricata process, socket query, ruleset reload, or native timing ran. The namespace was removed and production state remained unchanged. The cause was the runner launching the child in a new session (`start_new_session=True`); the runner now creates a separate process group while retaining the SSH session, but this correction has not been re-run natively. The attempt summary was preserved outside Git; all remote test and staging files were removed.
 
 ## Deadline budget
 

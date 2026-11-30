@@ -6,17 +6,18 @@ The exact frozen candidate and replay evidence remain integrity-verified. The si
 
 The existing VM1 installation provides Suricata 8.0.3 RELEASE with AF_PACKET and UNIX socket support. Its binary SHA256 is `6ebe94439533bedac44ec8dc6ab634a061ca4d874101252364f4d7907187ca27`; `/usr/bin/suricatasc` SHA256 is `1ae6d602353547ed9bcaa9316fdb15f085ba2a507d5770016f6ff435d4841123`. Read-only checks confirmed production YAML/rules hashes and service/timer state match the pinned safety baseline. Namespace tools and scratch capacity are available.
 
-The VM1 harness now requires explicit Owner-approved scope, pins the VM binaries, enforces a loopback-only namespace with no routes, isolates every Suricata file, bounds commands, and records process and cleanup evidence. It has not executed because explicit Owner approval for namespace creation and temporary Suricata execution has not yet been provided. No namespace, temporary process, or socket command was started; production was unchanged.
+Owner approved the exact candidate native test. Its first attempt created a namespace containing only loopback and no routes, then failed before Suricata startup because the nested `sudo -n ip netns exec ...` process could not use the interactive sudo ticket. The namespace was removed, and production files, service states, PID and namespace inventory were unchanged. No native socket query or ruleset reload occurred. The runner now uses a process group without creating a new session; this correction is only offline-tested and has not been retried natively.
 
 The offline observer freshness policy, full 15-second observation windows, correlation, rollback/deadline controls, and frozen artifacts are preserved. The historical production ruleset failure remains unattributed because original diagnostics were not recovered. Runtime acceptance remains NOT_RUN; the 300-second end-to-end feasibility remains UNVERIFIED until native timing evidence exists.
 
 ## Current verification and remote state
 
-- Current baseline before this scoped change: `38efd55528a1e2edee365db624d4bb7b75b91f72`.
+- Original VM1 harness baseline: `38efd55528a1e2edee365db624d4bb7b75b91f72`.
+- First pushed VM1 harness commit: `4cb2ca5225d954540613ff08222fb71b9a81e008`.
 - PR #5: OPEN/DRAFT; do not merge.
 - Previous full offline suite for the prior observer revision: 778 passed, 51 skipped.
-- Current focused VM1 isolation regressions: 17 passed.
-- Current full offline suite: 780 passed, 51 skipped (`PYTHONPATH=src python -m pytest -q`, executed with PowerShell environment syntax).
+- Current focused VM1 isolation regressions: 18 passed.
+- Current full offline suite: 781 passed, 51 skipped (`PYTHONPATH=src python -m pytest -q`, executed with PowerShell environment syntax).
 - `python -m compileall -q backend src scripts tests`: PASS.
 - `git diff --check`: PASS; Git reports only its LF-to-CRLF working-copy normalization warnings.
 - `artifacts/feature_schema.json` is a pre-existing zero-byte artifact; it was not changed.
