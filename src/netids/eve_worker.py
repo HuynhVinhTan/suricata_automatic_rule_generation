@@ -534,16 +534,19 @@ class StreamingInferenceWorker:
                  window_retention_seconds: int | None = None, max_active_windows: int = 10_000,
                  ledger_path: str | Path | None = None, output_max_records: int = 10_000,
                  min_free_space_bytes: int = 1024 * 1024 * 1024,
-                 alert_free_space_bytes: int = 2 * 1024 * 1024 * 1024):
+                 alert_free_space_bytes: int = 2 * 1024 * 1024 * 1024,
+                 hybrid_trust_profile: str = "production"):
         if (not run_id.strip() or max_bytes_per_cycle < 1 or max_records_per_cycle < 1 or
                 (processing_time_budget_seconds is not None and processing_time_budget_seconds <= 0) or
                 output_max_records < 1 or min_free_space_bytes < 1 or
-                alert_free_space_bytes < min_free_space_bytes):
+                alert_free_space_bytes < min_free_space_bytes or
+                hybrid_trust_profile not in {"production", "showcase_demo"}):
             raise ValueError("run_id and cycle bounds are required")
         self.reader = reader
         self.model = model
         self.output_path = Path(output_path)
         self.run_id = run_id
+        self.hybrid_trust_profile = hybrid_trust_profile
         self.max_bytes_per_cycle = max_bytes_per_cycle
         self.max_records_per_cycle = max_records_per_cycle
         self.processing_time_budget_seconds = processing_time_budget_seconds
@@ -620,9 +623,19 @@ class StreamingInferenceWorker:
                 "deployable": False,
             }
         try:
+            event_tuple = {
+                "proto": str(event.get("proto", "")).upper(),
+                "src_ip": event.get("src_ip"),
+                "src_port": event.get("src_port"),
+                "dest_ip": event.get("dest_ip"),
+                "dest_port": event.get("dest_port"),
+            }
+            if telemetry.get("five_tuple") != event_tuple:
+                raise ValueError("Hybrid envelope does not match the EVE flow tuple")
             evidence = hybrid_provenance.verify_envelope(
                 telemetry, expected_run_id=self.run_id, event_time=_event_time(event),
                 seen_capture_ids=self._seen_capture_ids, last_sequences=self._last_hybrid_sequences,
+                trust_profile=self.hybrid_trust_profile,
             )
         except ValueError:
             return {"schema_version": "hybrid_review_v1", "classification": "unavailable_invalid_telemetry_provenance",

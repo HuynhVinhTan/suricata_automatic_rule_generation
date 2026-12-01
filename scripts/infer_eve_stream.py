@@ -58,6 +58,7 @@ def main() -> None:
         max_active_windows=args.max_active_windows,
         min_free_space_bytes=args.min_free_space_bytes,
         alert_free_space_bytes=args.alert_free_space_bytes,
+        hybrid_trust_profile=args.profile,
     )
     if args.once:
         result = worker.run_once()

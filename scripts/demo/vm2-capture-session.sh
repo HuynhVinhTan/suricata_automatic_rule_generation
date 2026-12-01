@@ -11,6 +11,7 @@ MAX_SECONDS=120
 MAX_PACKETS=5000
 SNAPLEN=96
 GENERATOR_TIMEOUT_SECONDS=90
+POST_GENERATOR_DRAIN_SECONDS=2
 READINESS_WAIT_ITERATIONS=${READINESS_WAIT_ITERATIONS:-150}
 OUT=${1:-$ROOT/evidence/attack-$(date -u +%Y%m%dT%H%M%SZ).pcap}
 MANIFEST=${2:-$ROOT/evidence/$(basename "${OUT%.pcap}").json}
@@ -137,6 +138,10 @@ set +e
 timeout --signal=TERM --kill-after=5 "$GENERATOR_TIMEOUT_SECONDS" "$ROOT/current/scripts/demo/vm2-generate-attack.sh" "$MANIFEST"
 GENERATOR_STATUS=$?
 set -e
+if [[ "$GENERATOR_STATUS" -eq 0 ]]; then
+  # Keep the bounded supervisor active briefly so queued packets reach the PCAP.
+  sleep "$POST_GENERATOR_DRAIN_SECONDS"
+fi
 terminate_capture
 CAPTURE_STATUS=$CAPTURE_WAIT_STATUS
 if [[ "$CAPTURE_WAIT_STATUS" == "124" ]]; then

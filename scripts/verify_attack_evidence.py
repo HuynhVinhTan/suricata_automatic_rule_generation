@@ -98,6 +98,9 @@ def _parse_pcap(path: Path) -> dict:
         total_length = struct.unpack("!H", payload[16:18])[0]
         if ihl < 20 or len(payload) < 14 + ihl or total_length < ihl:
             raise ValueError("invalid IPv4 header")
+        fragment_field = struct.unpack("!H", payload[20:22])[0]
+        if fragment_field & 0x3FFF:
+            raise ValueError("fragmented IPv4 packets are not supported")
         if total_length > len(payload) - 14:
             raise ValueError("truncated IPv4 payload")
         protocol = payload[23]

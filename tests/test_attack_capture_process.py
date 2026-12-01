@@ -105,6 +105,8 @@ def mocked_capture(tmp_path):
     marker = tmp_path / "tcpdump.pid"
     auth_log = tmp_path / "sudo-auth.log"
     sudo_log = tmp_path / "sudo.log"
+    generator_calls = tmp_path / "generator.calls"
+    generator_done = tmp_path / "generator.done"
     _write_executable(bin_dir / "ip", "#!/usr/bin/env python3\nprint('2: eth1 inet 192.168.10.20/24')\n")
     _write_executable(bin_dir / "sudo", """#!/usr/bin/env python3
 import os, sys
@@ -155,11 +157,15 @@ while True: time.sleep(1)
 """)
     _write_executable(root / "current/scripts/demo/vm2-generate-attack.sh", """#!/usr/bin/env python3
 import os, shutil, sys, time
+with open(os.environ['FAKE_GENERATOR_CALLS'], 'a', encoding='utf-8') as stream:
+    stream.write('run\\n')
 time.sleep(float(os.environ.get('FAKE_GENERATOR_SLEEP', '1.6')))
 shutil.copyfile(os.environ['FAKE_MANIFEST'], sys.argv[1])
+with open(os.environ['FAKE_GENERATOR_DONE'], 'w', encoding='utf-8') as stream:
+    stream.write(str(time.monotonic_ns()))
 raise SystemExit(int(os.environ.get('FAKE_GENERATOR_STATUS', '0')))
 """)
-    return {"root": root, "bin": bin_dir, "fixture_dir": tmp_path / "fixture", "pcap": root / "fixture.pcap", "pid": marker, "auth": auth_log, "sudo_log": sudo_log, "script": test_script, "timeout_script": timeout_script, "supervisor": supervisor_copy}
+    return {"root": root, "bin": bin_dir, "fixture_dir": tmp_path / "fixture", "pcap": root / "fixture.pcap", "pid": marker, "auth": auth_log, "sudo_log": sudo_log, "generator_calls": generator_calls, "generator_done": generator_done, "script": test_script, "timeout_script": timeout_script, "supervisor": supervisor_copy}
 
 
 def _run(fixture, name="attack-20261123T000000Z.pcap", **extra):
@@ -182,6 +188,14 @@ def _run(fixture, name="attack-20261123T000000Z.pcap", **extra):
         "FAKE_PCAP": str(fixture["pcap"]), "FAKE_MANIFEST": str(fixture["root"] / "fixture.json"),
         "FAKE_TCPDUMP_PID": str(fixture["pid"]), "FAKE_AUTH_LOG": str(fixture["auth"]),
         "FAKE_SUDO_LOG": str(fixture["sudo_log"]),
+        "FAKE_SUPERVISOR_PATH": str(fixture["supervisor"]),
+        "FAKE_GENERATOR_CALLS": str(fixture["generator_calls"]),
+        "FAKE_GENERATOR_DONE": str(fixture["generator_done"]),
+        "FAKE_DRAIN_STARTED": str(fixture["root"] / "drain.started"),
+        "FAKE_DRAIN_FINISHED": str(fixture["root"] / "drain.finished"),
+        "FAKE_STOP_REQUEST": str(out) + ".stop",
+        "FAKE_STOP_BEFORE_DRAIN": str(fixture["root"] / "stop.before.drain"),
+        "FAKE_STOP_AFTER_DRAIN": str(fixture["root"] / "stop.after.drain"),
         "READINESS_WAIT_ITERATIONS": "2",
     })
     env.update(extra)
@@ -216,7 +230,7 @@ def test_capture_refuses_when_fixed_helper_is_not_authorized_after_sudo_auth(moc
     )
 
     assert result.returncode == 77
-    assert "not authorized" in result.stderr.lower()
+    assert "does not authorize" in result.stderr.lower()
     assert not out.exists() and not mocked_capture["pid"].exists()
     assert mocked_capture["auth"].read_text(encoding="utf-8").splitlines() == ["auth"]
 
@@ -231,10 +245,17 @@ def test_success_reaps_tcpdump_child_process(mocked_capture):
     child_marker = mocked_capture["root"] / "tcpdump-child.pid"
     (mocked_capture["bin"] / "sudo").write_text("""#!/usr/bin/env python3
 import os, subprocess, sys
+if os.environ.get('FAKE_SUDO_LOG'):
+    open(os.environ['FAKE_SUDO_LOG'], 'a', encoding='utf-8').write(' '.join(sys.argv[1:]) + '\\n')
 if sys.argv[1] == '-v':
     open(os.environ['FAKE_AUTH_LOG'], 'a', encoding='utf-8').write('auth\\n')
     raise SystemExit(0)
 args = sys.argv[1:]
+if args[:2] == ['-n', '-l']:
+    if args[2:] == [os.environ['FAKE_SUPERVISOR_PATH']]:
+        raise SystemExit(0)
+    sys.stderr.write('sudo: command is not authorized\\n')
+    raise SystemExit(1)
 if args and args[0] == '-n': args = args[1:]
 child = subprocess.Popen(args, env=dict(os.environ, FAKE_CHILD_MARKER=os.environ['FAKE_CHILD_MARKER']))
 child.wait()
@@ -243,8 +264,79 @@ raise SystemExit(child.returncode)
     mocked_capture["child"] = child_marker
     result, _ = _run(mocked_capture, FAKE_CHILD_MARKER=str(child_marker))
     assert result.returncode == 0, result.stderr
+    assert mocked_capture["sudo_log"].read_text(encoding="utf-8").splitlines()[0] == (
+        f"-n -l {mocked_capture['supervisor']}"
+    )
     assert child_marker.exists()
     assert not _pid_exists(child_marker)
+
+
+def _install_drain_observers(mocked_capture, *, active_at_end=True):
+    _write_executable(mocked_capture["bin"] / "sleep", """#!/usr/bin/env python3
+import os, signal, sys, time
+if sys.argv[1:] != ['2']:
+    os.execv('/usr/bin/sleep', ['/usr/bin/sleep', *sys.argv[1:]])
+done = os.environ['FAKE_GENERATOR_DONE']
+pid_file = os.environ['FAKE_TCPDUMP_PID']
+stop_file = os.environ['FAKE_STOP_REQUEST']
+start_path = os.environ['FAKE_DRAIN_STARTED']
+finish_path = os.environ['FAKE_DRAIN_FINISHED']
+if not os.path.exists(done) or os.path.exists(stop_file):
+    raise SystemExit(91)
+pid = int(open(pid_file, encoding='utf-8').read())
+try:
+    os.kill(pid, 0)
+    active_at_start = True
+except ProcessLookupError:
+    active_at_start = False
+if not active_at_start:
+    raise SystemExit(92)
+with open(start_path, 'w', encoding='utf-8') as stream:
+    stream.write(str(time.monotonic_ns()))
+time.sleep(2)
+try:
+    os.kill(pid, 0)
+    active_at_end = True
+except ProcessLookupError:
+    active_at_end = False
+expected_at_end = os.environ.get('FAKE_DRAIN_CAPTURE_ACTIVE_AT_END', '1') == '1'
+if active_at_end != expected_at_end or os.path.exists(stop_file):
+    raise SystemExit(93)
+with open(finish_path, 'w', encoding='utf-8') as stream:
+    stream.write(str(time.monotonic_ns()))
+""")
+    _write_executable(mocked_capture["bin"] / "touch", """#!/usr/bin/env python3
+import os, sys
+stop_file = os.environ['FAKE_STOP_REQUEST']
+if stop_file in sys.argv[1:]:
+    marker = os.environ['FAKE_DRAIN_FINISHED']
+    target = os.environ['FAKE_STOP_AFTER_DRAIN'] if os.path.exists(marker) else os.environ['FAKE_STOP_BEFORE_DRAIN']
+    open(target, 'w', encoding='utf-8').close()
+os.execv('/usr/bin/touch', ['/usr/bin/touch', *sys.argv[1:]])
+""")
+
+
+def test_successful_generator_drains_capture_before_stop_without_retry(mocked_capture):
+    _install_drain_observers(mocked_capture)
+
+    result, out = _run(mocked_capture, FAKE_GENERATOR_SLEEP="0.1")
+
+    assert mocked_capture["root"].joinpath("drain.started").is_file()
+    assert result.returncode == 0, result.stderr
+    assert out.is_file()
+    assert mocked_capture["generator_calls"].read_text(encoding="utf-8").splitlines() == ["run"]
+    assert mocked_capture["generator_done"].is_file()
+    assert mocked_capture["root"].joinpath("drain.started").is_file()
+    assert mocked_capture["root"].joinpath("drain.finished").is_file()
+    assert mocked_capture["root"].joinpath("stop.after.drain").is_file()
+    assert not mocked_capture["root"].joinpath("stop.before.drain").exists()
+    assert int(mocked_capture["generator_done"].read_text()) <= int(
+        mocked_capture["root"].joinpath("drain.started").read_text()
+    )
+    assert int(mocked_capture["root"].joinpath("drain.started").read_text()) < int(
+        mocked_capture["root"].joinpath("drain.finished").read_text()
+    )
+    assert not _pid_exists(mocked_capture["pid"])
 
 
 def test_terminal_scoped_sudo_authentication_is_reused_before_process_group(mocked_capture):
@@ -277,6 +369,34 @@ def test_generator_error_preserves_partial_and_kills_capture(mocked_capture):
     result, out = _run(mocked_capture, FAKE_GENERATOR_STATUS="7")
     assert result.returncode == 1
     assert "CAPTURE_PARTIAL" in result.stderr
+    assert "ATTACK_CAPTURE_READY" not in result.stdout
+    assert mocked_capture["generator_calls"].read_text(encoding="utf-8").splitlines() == ["run"]
+    assert not mocked_capture["root"].joinpath("drain.started").exists()
+    assert not out.exists() and Path(str(out) + ".partial.pcap").exists()
+    assert not _pid_exists(mocked_capture["pid"])
+
+
+def test_supervisor_120_second_limit_is_not_extended_by_drain(mocked_capture):
+    _install_drain_observers(mocked_capture, active_at_end=False)
+
+    result, out = _run(
+        mocked_capture,
+        script=mocked_capture["timeout_script"],
+        FAKE_GENERATOR_SLEEP="0.1",
+        FAKE_DRAIN_CAPTURE_ACTIVE_AT_END="0",
+    )
+
+    assert mocked_capture["root"].joinpath("drain.started").is_file()
+    assert result.returncode == 1
+    assert "CAPTURE_PARTIAL" in result.stderr
+    assert "ATTACK_CAPTURE_READY" not in result.stdout
+    assert mocked_capture["generator_calls"].read_text(encoding="utf-8").splitlines() == ["run"]
+    assert mocked_capture["root"].joinpath("drain.started").is_file()
+    assert mocked_capture["root"].joinpath("drain.finished").is_file()
+    assert mocked_capture["root"].joinpath("stop.after.drain").is_file()
+    metadata = json.loads(Path(str(out) + ".capture.json").read_text(encoding="utf-8"))
+    assert metadata["capture_exit_status"] == "timeout"
+    assert metadata["duration_limit_seconds"] == 120
     assert not out.exists() and Path(str(out) + ".partial.pcap").exists()
     assert not _pid_exists(mocked_capture["pid"])
 

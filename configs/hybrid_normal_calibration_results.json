@@ -1,0 +1,57 @@
+{
+  "schema_version": "hybrid_normal_calibration_result_v1",
+  "status": "PASS_BOUNDED_REFERENCE_CALIBRATION",
+  "calibration_config_sha256": "da3b310aa6d0492f80a7e00138bf922a4ae287e380f847327760c63f0217a7d9",
+  "method": "max_complete_normal_reference_plus_one",
+  "window_seconds": 60,
+  "final_holdout_used": false,
+  "references": [
+    {
+      "run_id": "normal-cal-http-01",
+      "sha256": "2d1fb8b3ab6668bdfa03832a0418508ee6fff43a2e9e27081a3b0f9248d9730b",
+      "packet_records": 228,
+      "packet_records_complete": true,
+      "snaplen_truncated": false,
+      "capture_drops": 0,
+      "initial_syn_packets": 24,
+      "handshake_success_count": 22,
+      "max_window_distinct_ports": 3,
+      "max_rst_count_per_window": 2,
+      "bidirectional_payload_count": 22,
+      "eligibility": "accepted_integrity_but_coverage_limited"
+    },
+    {
+      "run_id": "normal-cal-rst-03",
+      "sha256": "41865c066fed08313bc4478fc91894543ed2d2065bdf6be8ac4e07683355b7ee",
+      "packet_records": 232,
+      "packet_records_complete": true,
+      "snaplen_truncated": false,
+      "capture_drops": 0,
+      "initial_syn_packets": 24,
+      "handshake_success_count": 22,
+      "max_window_distinct_ports": 3,
+      "max_rst_count_per_window": 2,
+      "bidirectional_payload_count": 22,
+      "eligibility": "accepted_integrity_but_coverage_limited"
+    },
+    {
+      "run_id": "normal-cal-services-02",
+      "sha256": "1195656c8c53bf01f07bb7d6277210ba0fef4b7cfa6dca394f11f13ce4f0ce54",
+      "packet_records": 240,
+      "packet_records_complete": true,
+      "snaplen_truncated": false,
+      "capture_drops": 0,
+      "initial_syn_packets": 24,
+      "handshake_success_count": 24,
+      "max_window_distinct_ports": 2,
+      "max_rst_count_per_window": 0,
+      "bidirectional_payload_count": 24,
+      "eligibility": "accepted"
+    }
+  ],
+  "thresholds": {
+    "min_unique_destination_ports": 4,
+    "min_rst_count_per_window": 3,
+    "max_handshake_failure_count": 2
+  }
+}

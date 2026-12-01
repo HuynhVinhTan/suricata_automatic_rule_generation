@@ -32,8 +32,10 @@ def flow_event(flow_id=1, *, timestamp="2026-11-13T10:00:00+00:00"):
         "timestamp": timestamp,
         "event_type": "flow",
         "flow_id": flow_id,
-        "src_ip": "192.0.2.10",
-        "dest_ip": "198.51.100.20",
+        "src_ip": "192.168.10.20",
+        "src_port": 40000 + (int(flow_id) % 20000),
+        "dest_ip": "192.168.10.10",
+        "dest_port": 18100 + (int(flow_id) % 24),
         "proto": "TCP",
         "flow": {
             "pkts_toserver": 4,
@@ -140,9 +142,14 @@ def signed_hybrid(event, run_id, monkeypatch):
     private = Ed25519PrivateKey.generate()
     public = private.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
     fingerprint = hybrid_provenance.public_key_sha256(public)
-    monkeypatch.setattr(hybrid_provenance, "PINNED_HYBRID_PRODUCER_PUBLIC_KEY_PEM", public)
-    monkeypatch.setattr(hybrid_provenance, "PINNED_HYBRID_PRODUCER_SHA256", fingerprint)
-    monkeypatch.setattr(hybrid_provenance, "PINNED_HYBRID_PRODUCER_IDENTITY", "test-producer")
+    monkeypatch.setattr(hybrid_provenance, "SHOWCASE_DEMO_HYBRID_PRODUCER_PUBLIC_KEY_PEM", public)
+    monkeypatch.setattr(hybrid_provenance, "SHOWCASE_DEMO_HYBRID_PRODUCER_SHA256", fingerprint)
+    monkeypatch.setattr(hybrid_provenance, "SHOWCASE_DEMO_HYBRID_PRODUCER_IDENTITY", "test-producer")
+    monkeypatch.setattr(hybrid_provenance, "SHOWCASE_DEMO_HYBRID_THRESHOLDS", {
+        "min_unique_destination_ports": 13,
+        "min_rst_count_per_window": 1,
+        "max_handshake_failure_count": 0,
+    })
     payload = {
         "rst_evidence": {"capture_integrity": {"capture_complete": True}, "max_rst_count_per_window": 24},
         "port_evidence": {"max_window_distinct_ports": 24},
@@ -153,6 +160,7 @@ def signed_hybrid(event, run_id, monkeypatch):
         "schema_version": "hybrid_telemetry_v1", "producer_identity": "test-producer",
         "capture_run_id": run_id, "telemetry_event_id": f"{run_id}-event-1", "sequence": 1,
         "source_pcap_sha256": "b" * 64,
+        "five_tuple": {"proto": event["proto"], "src_ip": event["src_ip"], "src_port": event["src_port"], "dest_ip": event["dest_ip"], "dest_port": event["dest_port"]},
         "timestamp_provenance": {"first_timestamp": "2026-11-13T09:00:00+00:00", "last_timestamp": "2026-11-13T11:00:00+00:00"},
         "producer_key_sha256": fingerprint, "payload": payload,
     }
@@ -274,7 +282,7 @@ def test_hybrid_modified_payload_and_replay_are_unavailable(tmp_path, monkeypatc
     path = tmp_path / "eve.json"
     path.write_text(json.dumps(event) + "\n", encoding="utf-8")
     output = tmp_path / "out.jsonl"
-    worker = StreamingInferenceWorker(reader=JsonlEveReader(path), model=real_model_adapter(), output_path=output, run_id="replay-1")
+    worker = StreamingInferenceWorker(reader=JsonlEveReader(path), model=real_model_adapter(), output_path=output, run_id="replay-1", hybrid_trust_profile="showcase_demo")
     worker.run_once()
     record = json.loads(output.read_text(encoding="utf-8"))
     assert record["hybrid"]["deployable"] is False
@@ -407,11 +415,46 @@ def test_worker_connects_authorized_packet_telemetry_to_hybrid_decision(tmp_path
         model=real_model_adapter(),
         output_path=output,
         run_id="hybrid-telemetry",
+        hybrid_trust_profile="showcase_demo",
     )
 
     worker.run_once()
     record = json.loads(output.read_text(encoding="utf-8").splitlines()[0])
     assert record["hybrid"]["classification"] != "unavailable_missing_packet_telemetry"
+
+
+def test_worker_rejects_hybrid_envelope_remapped_to_another_eve_tuple(tmp_path, monkeypatch):
+    path = tmp_path / "eve.json"
+    event = flow_event()
+    signed_hybrid(event, "hybrid-telemetry", monkeypatch)
+    event["src_ip"] = "192.0.2.10"
+    path.write_text(json.dumps(event) + "\n", encoding="utf-8")
+    output = tmp_path / "out.jsonl"
+    worker = StreamingInferenceWorker(
+        reader=JsonlEveReader(path), model=real_model_adapter(),
+        output_path=output, run_id="hybrid-telemetry",
+        hybrid_trust_profile="showcase_demo",
+    )
+
+    worker.run_once()
+    record = json.loads(output.read_text(encoding="utf-8").splitlines()[0])
+    assert record["hybrid"]["classification"] == "unavailable_invalid_telemetry_provenance"
+
+
+def test_worker_production_profile_rejects_showcase_demo_trust_anchor(tmp_path, monkeypatch):
+    path = tmp_path / "eve.json"
+    event = flow_event()
+    signed_hybrid(event, "hybrid-telemetry", monkeypatch)
+    path.write_text(json.dumps(event) + "\n", encoding="utf-8")
+    output = tmp_path / "out.jsonl"
+    worker = StreamingInferenceWorker(
+        reader=JsonlEveReader(path), model=real_model_adapter(),
+        output_path=output, run_id="hybrid-telemetry",
+    )
+
+    worker.run_once()
+    record = json.loads(output.read_text(encoding="utf-8").splitlines()[0])
+    assert record["hybrid"]["classification"] == "unavailable_invalid_telemetry_provenance"
 
 
 def test_worker_rejects_unverified_hybrid_telemetry(tmp_path):
@@ -480,7 +523,7 @@ def test_worker_restart_rejects_duplicate_hybrid_telemetry(tmp_path, monkeypatch
     ledger = tmp_path / "events.sqlite3"
     worker = StreamingInferenceWorker(
         reader=JsonlEveReader(path), model=real_model_adapter(), output_path=output,
-        ledger_path=ledger, run_id="capture-restart",
+        ledger_path=ledger, run_id="capture-restart", hybrid_trust_profile="showcase_demo",
     )
     worker.run_once()
 
@@ -490,7 +533,7 @@ def test_worker_restart_rejects_duplicate_hybrid_telemetry(tmp_path, monkeypatch
         stream.write(json.dumps(duplicate) + "\n")
     restarted = StreamingInferenceWorker(
         reader=JsonlEveReader(path), model=real_model_adapter(), output_path=output,
-        ledger_path=ledger, run_id="capture-restart",
+        ledger_path=ledger, run_id="capture-restart", hybrid_trust_profile="showcase_demo",
     )
     restarted.run_once()
     records = [json.loads(line) for line in output.read_text(encoding="utf-8").splitlines()]
@@ -537,9 +580,14 @@ def test_hybrid_replay_index_and_signed_stress_survive_restart(tmp_path, monkeyp
     private = Ed25519PrivateKey.generate()
     public = private.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo)
     fingerprint = hybrid_provenance.public_key_sha256(public)
-    monkeypatch.setattr(hybrid_provenance, "PINNED_HYBRID_PRODUCER_PUBLIC_KEY_PEM", public)
-    monkeypatch.setattr(hybrid_provenance, "PINNED_HYBRID_PRODUCER_SHA256", fingerprint)
-    monkeypatch.setattr(hybrid_provenance, "PINNED_HYBRID_PRODUCER_IDENTITY", "stress-producer")
+    monkeypatch.setattr(hybrid_provenance, "SHOWCASE_DEMO_HYBRID_PRODUCER_PUBLIC_KEY_PEM", public)
+    monkeypatch.setattr(hybrid_provenance, "SHOWCASE_DEMO_HYBRID_PRODUCER_SHA256", fingerprint)
+    monkeypatch.setattr(hybrid_provenance, "SHOWCASE_DEMO_HYBRID_PRODUCER_IDENTITY", "stress-producer")
+    monkeypatch.setattr(hybrid_provenance, "SHOWCASE_DEMO_HYBRID_THRESHOLDS", {
+        "min_unique_destination_ports": 1,
+        "min_rst_count_per_window": 1,
+        "max_handshake_failure_count": 1,
+    })
 
     def make_event(flow_id, telemetry_event_id, sequence):
         event = flow_event(flow_id)
@@ -547,6 +595,7 @@ def test_hybrid_replay_index_and_signed_stress_survive_restart(tmp_path, monkeyp
             "schema_version": "hybrid_telemetry_v1", "producer_identity": "stress-producer",
             "capture_run_id": "stress-capture", "telemetry_event_id": telemetry_event_id,
             "sequence": sequence, "source_pcap_sha256": "c" * 64,
+            "five_tuple": {"proto": event["proto"], "src_ip": event["src_ip"], "src_port": event["src_port"], "dest_ip": event["dest_ip"], "dest_port": event["dest_port"]},
             "timestamp_provenance": {"first_timestamp": "2026-11-13T09:00:00+00:00", "last_timestamp": "2026-11-13T11:00:00+00:00"},
             "producer_key_sha256": fingerprint,
             "payload": {
@@ -568,6 +617,7 @@ def test_hybrid_replay_index_and_signed_stress_survive_restart(tmp_path, monkeyp
     worker = StreamingInferenceWorker(
         reader=JsonlEveReader(path), model=real_model_adapter(), output_path=output,
         ledger_path=ledger, run_id="stress-capture", max_records_per_cycle=count,
+        hybrid_trust_profile="showcase_demo",
     )
     tracemalloc.start()
     started = time.perf_counter()
@@ -592,6 +642,7 @@ def test_hybrid_replay_index_and_signed_stress_survive_restart(tmp_path, monkeyp
     restarted = StreamingInferenceWorker(
         reader=JsonlEveReader(path), model=real_model_adapter(), output_path=output,
         ledger_path=ledger, run_id="stress-capture", max_records_per_cycle=3,
+        hybrid_trust_profile="showcase_demo",
     )
     follow_up = restarted.run_once()
     assert follow_up.processed_events == 3
@@ -676,6 +727,7 @@ def test_restore_new_destination_preserves_event_and_hybrid_replay_ledgers(tmp_p
     worker = StreamingInferenceWorker(
         reader=JsonlEveReader(path), model=real_model_adapter(),
         output_path=tmp_path / "out.jsonl", ledger_path=source, run_id="restore-run",
+        hybrid_trust_profile="showcase_demo",
     )
     assert worker.run_once().processed_events == 1
     evidence = backup_sqlite_ledger(source, backup)

@@ -108,6 +108,34 @@ def _metadata(tmp_path, **overrides):
     return path
 
 
+def _set_first_packet_fragment_field(pcap_path, fragment_field):
+    raw = bytearray(pcap_path.read_bytes())
+    frame_start = 24 + 16
+    field_offset = frame_start + 14 + 6
+    struct.pack_into("!H", raw, field_offset, fragment_field)
+    pcap_path.write_bytes(raw)
+
+
+@pytest.mark.parametrize("fragment_field", [0x2000, 0x0001])
+def test_fragmented_ipv4_packets_block_attack_evidence(tmp_path, fragment_field):
+    pcap, manifest = _evidence(tmp_path)
+    _set_first_packet_fragment_field(pcap, fragment_field)
+
+    report = verify_attack_evidence(pcap, manifest)
+
+    assert report["status"] == "BLOCKED"
+    assert any("fragment" in issue.lower() for issue in report["issues"])
+
+
+def test_ipv4_dont_fragment_flag_is_allowed_for_attack_evidence(tmp_path):
+    pcap, manifest = _evidence(tmp_path)
+    _set_first_packet_fragment_field(pcap, 0x4000)
+
+    report = verify_attack_evidence(pcap, manifest)
+
+    assert report["status"] == "PASS"
+
+
 def test_complete_attack_capture_is_verified(tmp_path):
     pcap, manifest = _evidence(tmp_path)
 

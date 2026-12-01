@@ -1,8 +1,8 @@
 """Fail-closed verification boundary for packet-level Hybrid telemetry.
 
-The production trust anchor is deliberately unprovisioned in this repository.
-An operator-owned deployment must provision the public key and fingerprint out
-of band; caller-supplied keys and ``adapter_verified`` claims are never trusted.
+The pinned producer key is for a lab-only showcase identity. Production trust
+anchors remain separate; caller-supplied keys and ``adapter_verified`` claims
+are never trusted.
 """
 
 from __future__ import annotations
@@ -24,6 +24,32 @@ from netids.lab_runtime import sha256
 PINNED_HYBRID_PRODUCER_PUBLIC_KEY_PEM: bytes | None = None
 PINNED_HYBRID_PRODUCER_SHA256: str | None = None
 PINNED_HYBRID_PRODUCER_IDENTITY: str | None = None
+PINNED_HYBRID_THRESHOLDS: dict[str, int] | None = None
+PINNED_HYBRID_CALIBRATION_RESULT_SHA256: str | None = None
+PINNED_HYBRID_CALIBRATION_CONFIG_SHA256: str | None = None
+
+SHOWCASE_DEMO_HYBRID_PRODUCER_PUBLIC_KEY_PEM: bytes | None = (
+    b"-----BEGIN PUBLIC KEY-----\n"
+    b"MCowBQYDK2VwAyEADTXEbTJ+FcFgL1mdlafTgRmrDTdP/nLTK96T+qio9iY=\n"
+    b"-----END PUBLIC KEY-----\n"
+)
+SHOWCASE_DEMO_HYBRID_PRODUCER_SHA256: str | None = (
+    "21817a17e8cddb2e1466993b08a600124da7ee2605738493bdfe3ebbd2cbeb8c"
+)
+SHOWCASE_DEMO_HYBRID_PRODUCER_IDENTITY: str | None = (
+    "LAB_DEMO_ONLY_VM2_HYBRID_PRODUCER_20261201"
+)
+SHOWCASE_DEMO_HYBRID_THRESHOLDS: dict[str, int] | None = {
+    "min_unique_destination_ports": 4,
+    "min_rst_count_per_window": 3,
+    "max_handshake_failure_count": 2,
+}
+SHOWCASE_DEMO_HYBRID_CALIBRATION_RESULT_SHA256: str | None = (
+    "01c721ac91447bb233c90fe654a718f75c5a4de30ca7752a3c5bd0bfe07d2c12"
+)
+SHOWCASE_DEMO_HYBRID_CALIBRATION_CONFIG_SHA256: str | None = (
+    "da3b310aa6d0492f80a7e00138bf922a4ae287e380f847327760c63f0217a7d9"
+)
 
 
 def canonical_payload(payload: dict[str, Any]) -> bytes:
@@ -45,6 +71,24 @@ def _timestamp(value: Any) -> datetime:
     if parsed.utcoffset() is None:
         raise ValueError("Hybrid timestamp must include a timezone")
     return parsed.astimezone(timezone.utc)
+
+
+def _trust_configuration(profile: str) -> tuple[bytes | None, str | None, str | None, dict[str, int] | None]:
+    if profile == "production":
+        return (
+            PINNED_HYBRID_PRODUCER_PUBLIC_KEY_PEM,
+            PINNED_HYBRID_PRODUCER_SHA256,
+            PINNED_HYBRID_PRODUCER_IDENTITY,
+            PINNED_HYBRID_THRESHOLDS,
+        )
+    if profile == "showcase_demo":
+        return (
+            SHOWCASE_DEMO_HYBRID_PRODUCER_PUBLIC_KEY_PEM,
+            SHOWCASE_DEMO_HYBRID_PRODUCER_SHA256,
+            SHOWCASE_DEMO_HYBRID_PRODUCER_IDENTITY,
+            SHOWCASE_DEMO_HYBRID_THRESHOLDS,
+        )
+    raise ValueError("Unknown Hybrid trust profile")
 
 
 def validate_hybrid_payload(payload: dict[str, Any]) -> None:
@@ -78,22 +122,24 @@ def verify_envelope(
     event_time: datetime,
     seen_capture_ids: set[str],
     last_sequences: dict[str, int] | None = None,
+    trust_profile: str = "production",
 ) -> dict[str, Any]:
     """Return the exact trusted evidence payload or raise ``ValueError``."""
-    if PINNED_HYBRID_PRODUCER_PUBLIC_KEY_PEM is None or not PINNED_HYBRID_PRODUCER_SHA256:
+    key_pem, key_sha256, producer_identity, thresholds = _trust_configuration(trust_profile)
+    if key_pem is None or not key_sha256:
         raise ValueError("Hybrid producer trust anchor is not provisioned")
     required = {
         "schema_version", "producer_identity", "capture_run_id", "telemetry_event_id", "sequence",
-        "source_pcap_sha256",
+        "source_pcap_sha256", "five_tuple",
         "timestamp_provenance", "producer_key_sha256", "payload", "signature",
     }
     if set(envelope) != required:
         raise ValueError("Incomplete Hybrid trust envelope")
     if envelope["schema_version"] != "hybrid_telemetry_v1":
         raise ValueError("Unsupported Hybrid telemetry schema")
-    if envelope["producer_key_sha256"] != PINNED_HYBRID_PRODUCER_SHA256:
+    if envelope["producer_key_sha256"] != key_sha256:
         raise ValueError("Hybrid producer key fingerprint mismatch")
-    if public_key_sha256(PINNED_HYBRID_PRODUCER_PUBLIC_KEY_PEM) != PINNED_HYBRID_PRODUCER_SHA256:
+    if public_key_sha256(key_pem) != key_sha256:
         raise ValueError("Pinned Hybrid producer key is inconsistent")
     if not isinstance(envelope["telemetry_event_id"], str) or not envelope["telemetry_event_id"].strip():
         raise ValueError("Hybrid telemetry event identity is required")
@@ -106,10 +152,23 @@ def verify_envelope(
     if envelope["capture_run_id"] != expected_run_id:
         raise ValueError("Hybrid capture/run identity mismatch")
     if (not isinstance(envelope["producer_identity"], str) or not envelope["producer_identity"] or
-            PINNED_HYBRID_PRODUCER_IDENTITY is None or envelope["producer_identity"] != PINNED_HYBRID_PRODUCER_IDENTITY):
+            producer_identity is None or envelope["producer_identity"] != producer_identity):
         raise ValueError("Hybrid producer identity is required")
     if not re.fullmatch(r"[0-9a-f]{64}", str(envelope["source_pcap_sha256"])):
         raise ValueError("Hybrid PCAP hash is invalid")
+    five_tuple = envelope["five_tuple"]
+    if (
+        not isinstance(five_tuple, dict)
+        or set(five_tuple) != {"proto", "src_ip", "src_port", "dest_ip", "dest_port"}
+        or five_tuple.get("proto") != "TCP"
+        or five_tuple.get("src_ip") != "192.168.10.20"
+        or five_tuple.get("dest_ip") != "192.168.10.10"
+        or type(five_tuple.get("src_port")) is not int
+        or not 1 <= five_tuple["src_port"] <= 65535
+        or type(five_tuple.get("dest_port")) is not int
+        or not 18100 <= five_tuple["dest_port"] <= 18123
+    ):
+        raise ValueError("Hybrid five-tuple is outside the signed Attack capture scope")
     provenance = envelope["timestamp_provenance"]
     if not isinstance(provenance, dict):
         raise ValueError("Hybrid timestamp provenance is invalid")
@@ -118,9 +177,14 @@ def verify_envelope(
         raise ValueError("Hybrid timestamp is outside the signed capture range")
     payload = envelope["payload"]
     validate_hybrid_payload(payload)
+    if (
+        thresholds is None
+        or payload["thresholds"] != thresholds
+    ):
+        raise ValueError("Hybrid thresholds do not match pinned calibration")
     try:
         signature = base64.b64decode(envelope["signature"], validate=True)
-        key = serialization.load_pem_public_key(PINNED_HYBRID_PRODUCER_PUBLIC_KEY_PEM)
+        key = serialization.load_pem_public_key(key_pem)
         if not isinstance(key, Ed25519PublicKey):
             raise ValueError("Invalid pinned Hybrid producer key")
         signed = {key: envelope[key] for key in required if key != "signature"}
