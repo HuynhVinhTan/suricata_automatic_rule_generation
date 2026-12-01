@@ -1,7 +1,7 @@
 {
   "schema_version": "hybrid_normal_calibration_result_v1",
   "status": "PASS_BOUNDED_REFERENCE_CALIBRATION",
-  "calibration_config_sha256": "da3b310aa6d0492f80a7e00138bf922a4ae287e380f847327760c63f0217a7d9",
+  "calibration_config_sha256": "814e17006c5cfee433477128e9d29abf7e403e28948d78a968c46c800b67e060",
   "method": "max_complete_normal_reference_plus_one",
   "window_seconds": 60,
   "final_holdout_used": false,

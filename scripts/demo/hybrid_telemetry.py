@@ -37,6 +37,13 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+def _sha256_calibration_json(path: Path) -> str:
+    # Git checks out text files with platform-specific newlines on some hosts.
+    # Pin the canonical LF bytes so calibration integrity is OS-independent.
+    payload = Path(path).read_bytes().replace(b"\r\n", b"\n")
+    return hashlib.sha256(payload).hexdigest()
+
+
 def _iso(timestamp: datetime) -> str:
     return timestamp.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -251,9 +258,9 @@ def derive_packet_metrics(records: list[dict[str, Any]]) -> tuple[dict, list[dic
 
 
 def _calibration_thresholds(config_path: Path, results_path: Path) -> dict[str, int]:
-    if _sha256(config_path) != hybrid_provenance.SHOWCASE_DEMO_HYBRID_CALIBRATION_CONFIG_SHA256:
+    if _sha256_calibration_json(config_path) != hybrid_provenance.SHOWCASE_DEMO_HYBRID_CALIBRATION_CONFIG_SHA256:
         raise ValueError("Hybrid calibration config SHA256 is not pinned")
-    if _sha256(results_path) != hybrid_provenance.SHOWCASE_DEMO_HYBRID_CALIBRATION_RESULT_SHA256:
+    if _sha256_calibration_json(results_path) != hybrid_provenance.SHOWCASE_DEMO_HYBRID_CALIBRATION_RESULT_SHA256:
         raise ValueError("Hybrid calibration results SHA256 is not pinned")
     config = json.loads(Path(config_path).read_text(encoding="utf-8"))
     results = json.loads(Path(results_path).read_text(encoding="utf-8"))

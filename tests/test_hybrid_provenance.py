@@ -146,7 +146,10 @@ def test_lab_demo_producer_key_is_pinned_in_reviewed_source():
         "max_handshake_failure_count": 2,
     }
     assert hybrid_provenance.SHOWCASE_DEMO_HYBRID_CALIBRATION_RESULT_SHA256 == (
-        "01c721ac91447bb233c90fe654a718f75c5a4de30ca7752a3c5bd0bfe07d2c12"
+        "16f3fdddf96ceab8e70c1fc5b4dcb62036ac7fbdee507701e5245d9dcc20a068"
+    )
+    assert hybrid_provenance.SHOWCASE_DEMO_HYBRID_CALIBRATION_CONFIG_SHA256 == (
+        "814e17006c5cfee433477128e9d29abf7e403e28948d78a968c46c800b67e060"
     )
 
 
