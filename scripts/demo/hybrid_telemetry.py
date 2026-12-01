@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 import base64
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -27,6 +27,7 @@ SOURCE_IP = "192.168.10.20"
 TARGET_IP = "192.168.10.10"
 ATTACK_PORTS = frozenset(range(18100, 18124))
 WINDOW_SECONDS = 60
+EVE_FLOW_CLOCK_SKEW_TOLERANCE = timedelta(milliseconds=100)
 
 
 def _sha256(path: Path) -> str:
@@ -242,6 +243,7 @@ def derive_packet_metrics(records: list[dict[str, Any]]) -> tuple[dict, list[dic
     }
     flow_rows = []
     for source, source_port, destination, destination_port in flows:
+        flow_packets = flows[(source, source_port, destination, destination_port)]
         flow_rows.append({
             "five_tuple": {
                 "src_ip": source, "src_port": source_port,
@@ -249,9 +251,10 @@ def derive_packet_metrics(records: list[dict[str, Any]]) -> tuple[dict, list[dic
                 "proto": "TCP",
             },
             "first_syn": min(
-                p["timestamp"] for p in flows[(source, source_port, destination, destination_port)]
+                p["timestamp"] for p in flow_packets
                 if not p["reverse"] and p["flags"] & 0x02 and not p["flags"] & 0x10
             ),
+            "last_packet": max(p["timestamp"] for p in flow_packets),
         })
     flow_rows.sort(key=lambda row: (row["first_syn"], row["five_tuple"]["dest_port"]))
     return metrics, flow_rows
@@ -400,6 +403,8 @@ def produce_hybrid_records(
             "five_tuple": flow["five_tuple"],
             "timestamp_provenance": {
                 "first_timestamp": _iso(capture_start), "last_timestamp": _iso(capture_end),
+                "flow_first_timestamp": _iso(flow["first_syn"]),
+                "flow_last_timestamp": _iso(flow["last_packet"]),
             },
             "producer_key_sha256": fingerprint,
             "payload": payload,
@@ -439,8 +444,23 @@ def attach_hybrid_to_eve(
             continue
         if key in matched:
             raise ValueError("multiple EVE flow records match one captured tuple")
-        if not isinstance(event.get("flow_id"), (int, str)) or not str(event["flow_id"]):
-            raise ValueError("correlated EVE flow has no flow_id")
+        flow_id = event.get("flow_id")
+        if not (
+            (type(flow_id) is int and flow_id > 0)
+            or (isinstance(flow_id, str) and flow_id.isdigit() and int(flow_id) > 0)
+        ):
+            raise ValueError("correlated EVE flow_id is invalid")
+        flow = event.get("flow")
+        if not isinstance(flow, dict):
+            raise ValueError("correlated EVE flow timestamps are invalid")
+        try:
+            event_time = _parse_time(event["timestamp"])
+            flow_start = _parse_time(flow["start"])
+            flow_end = _parse_time(flow["end"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise ValueError("correlated EVE flow timestamps are invalid") from exc
+        if event_time < flow_end:
+            raise ValueError("correlated EVE timestamp precedes flow end")
         envelope = by_tuple[key]
         if envelope.get("capture_run_id") != expected_run_id:
             raise ValueError("Hybrid capture/run identity mismatch")
@@ -451,11 +471,22 @@ def attach_hybrid_to_eve(
         if envelope.get("five_tuple") != expected_tuple:
             raise ValueError("Hybrid envelope does not match the signed flow tuple")
         try:
-            event_time = datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
+            capture_start = _parse_time(envelope["timestamp_provenance"]["first_timestamp"])
+            capture_end = _parse_time(envelope["timestamp_provenance"]["last_timestamp"])
+            packet_first = _parse_time(envelope["timestamp_provenance"]["flow_first_timestamp"])
+            packet_last = _parse_time(envelope["timestamp_provenance"]["flow_last_timestamp"])
         except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError("correlated EVE event timestamp is invalid") from exc
-        if event_time.tzinfo is None:
-            raise ValueError("correlated EVE event timestamp has no timezone")
+            raise ValueError("Hybrid capture timestamp provenance is invalid") from exc
+        if not capture_start <= packet_first <= packet_last <= capture_end:
+            raise ValueError("signed PCAP flow timestamps are outside the capture range")
+        if (
+            flow_start > flow_end
+            or abs(flow_start - packet_first) > EVE_FLOW_CLOCK_SKEW_TOLERANCE
+            or abs(flow_end - packet_last) > EVE_FLOW_CLOCK_SKEW_TOLERANCE
+        ):
+            raise ValueError("correlated EVE flow timestamps do not match signed PCAP flow timestamps")
+        if not capture_start <= flow_end <= capture_end:
+            raise ValueError("correlated EVE flow timestamps are outside the signed capture range")
         derived = deepcopy(event)
         netids = derived.get("netids")
         if netids is None:
@@ -464,7 +495,7 @@ def attach_hybrid_to_eve(
         if not isinstance(netids, dict) or "hybrid" in netids:
             raise ValueError("EVE record already has a Hybrid payload")
         netids["hybrid"] = envelope
-        matched[key] = (envelope["sequence"], derived, envelope, event_time)
+        matched[key] = (envelope["sequence"], derived, envelope, flow_end)
 
     if set(matched) != set(by_tuple):
         raise ValueError("every captured flow must match exactly one EVE flow record")

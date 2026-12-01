@@ -113,6 +113,31 @@ def test_producer_derives_signed_capture_telemetry_from_verified_pcap(tmp_path, 
     assert result["approved"] is result["deployable"] is result["deployed"] is False
 
 
+def test_producer_binds_each_envelope_to_its_exact_pcap_flow_times(tmp_path, monkeypatch):
+    private = Ed25519PrivateKey.generate()
+    _set_trust(monkeypatch, private)
+    pcap, manifest_path, manifest, metadata, verification, config, results = _capture_fixture(tmp_path)
+    rows = produce_hybrid_records(
+        pcap_path=pcap, manifest_path=manifest_path, capture_metadata=metadata,
+        verification_report=verification, calibration_config_path=config,
+        calibration_results_path=results, private_key=private,
+    )
+    packets, _ = _parse_capture(pcap)
+
+    for row in rows:
+        five = row["five_tuple"]
+        flow_packets = [
+            packet for packet in packets
+            if (packet["src_ip"], packet["src_port"], packet["dest_ip"], packet["dest_port"])
+            == (five["src_ip"], five["src_port"], five["dest_ip"], five["dest_port"])
+            or (packet["dest_ip"], packet["dest_port"], packet["src_ip"], packet["src_port"])
+            == (five["src_ip"], five["src_port"], five["dest_ip"], five["dest_port"])
+        ]
+        provenance = row["envelope"]["timestamp_provenance"]
+        assert provenance["flow_first_timestamp"] == min(p["timestamp"] for p in flow_packets).isoformat().replace("+00:00", "Z")
+        assert provenance["flow_last_timestamp"] == max(p["timestamp"] for p in flow_packets).isoformat().replace("+00:00", "Z")
+
+
 @pytest.mark.parametrize("fragment_field", [0x2000, 0x0001])
 def test_hybrid_producer_rejects_fragmented_capture_before_deriving_handshakes(
     tmp_path, monkeypatch, fragment_field,
@@ -164,13 +189,16 @@ def test_eve_attachment_requires_exact_capture_tuple_and_valid_signature(tmp_pat
     events = []
     for row in rows:
         five = row["five_tuple"]
-        timestamp = row["envelope"]["timestamp_provenance"]["first_timestamp"]
+        timestamp = row["envelope"]["timestamp_provenance"]["flow_last_timestamp"]
         events.append({
             "event_type": "flow", "timestamp": timestamp,
             "src_ip": five["src_ip"], "src_port": five["src_port"],
             "dest_ip": five["dest_ip"], "dest_port": five["dest_port"],
             "proto": five["proto"], "flow_id": str(five["dest_port"]),
-            "flow": {"start": timestamp, "end": timestamp},
+            "flow": {
+                "start": row["envelope"]["timestamp_provenance"]["flow_first_timestamp"],
+                "end": timestamp,
+            },
         })
 
     derived = attach_hybrid_to_eve(events, rows, expected_run_id=manifest["run_id"])
@@ -181,18 +209,129 @@ def test_eve_attachment_requires_exact_capture_tuple_and_valid_signature(tmp_pat
     assert all(event["netids"]["hybrid"]["capture_run_id"] == manifest["run_id"] for event in derived)
 
 
+def test_eve_attachment_correlates_flow_end_when_suricata_emits_event_later(tmp_path, monkeypatch):
+    _, rows, manifest, _ = _produce(tmp_path, monkeypatch)
+    events = []
+    for row in rows:
+        five = row["five_tuple"]
+        provenance = row["envelope"]["timestamp_provenance"]
+        start = datetime.fromisoformat(provenance["flow_first_timestamp"].replace("Z", "+00:00")) - timedelta(milliseconds=60)
+        end = datetime.fromisoformat(provenance["flow_last_timestamp"].replace("Z", "+00:00")) - timedelta(milliseconds=60)
+        emitted = (end + timedelta(seconds=60)).isoformat().replace("+00:00", "Z")
+        events.append({
+            "event_type": "flow", "timestamp": emitted,
+            "src_ip": five["src_ip"], "src_port": five["src_port"],
+            "dest_ip": five["dest_ip"], "dest_port": five["dest_port"],
+            "proto": five["proto"], "flow_id": str(five["dest_port"]),
+            "flow": {"start": start.isoformat().replace("+00:00", "Z"), "end": end.isoformat().replace("+00:00", "Z")},
+        })
+
+    derived = attach_hybrid_to_eve(events, rows, expected_run_id=manifest["run_id"])
+
+    assert len(derived) == 24
+    assert all(
+        datetime.fromisoformat(event["timestamp"].replace("Z", "+00:00"))
+        > datetime.fromisoformat(event["flow"]["end"].replace("Z", "+00:00"))
+        for event in derived
+    )
+    assert [event["netids"]["hybrid"]["sequence"] for event in derived] == list(range(1, 25))
+
+
+def test_eve_attachment_rejects_flow_clock_skew_over_100ms(tmp_path, monkeypatch):
+    _, rows, manifest, _ = _produce(tmp_path, monkeypatch)
+    events = []
+    for row in rows:
+        five = row["five_tuple"]
+        provenance = row["envelope"]["timestamp_provenance"]
+        start = datetime.fromisoformat(provenance["flow_first_timestamp"].replace("Z", "+00:00")) - timedelta(milliseconds=101)
+        end = datetime.fromisoformat(provenance["flow_last_timestamp"].replace("Z", "+00:00")) - timedelta(milliseconds=101)
+        emitted = (end + timedelta(seconds=60)).isoformat().replace("+00:00", "Z")
+        events.append({
+            "event_type": "flow", "timestamp": emitted,
+            "src_ip": five["src_ip"], "src_port": five["src_port"],
+            "dest_ip": five["dest_ip"], "dest_port": five["dest_port"],
+            "proto": five["proto"], "flow_id": str(five["dest_port"]),
+            "flow": {"start": start.isoformat().replace("+00:00", "Z"), "end": end.isoformat().replace("+00:00", "Z")},
+        })
+
+    with pytest.raises(ValueError, match="do not match signed PCAP flow timestamps"):
+        attach_hybrid_to_eve(events, rows, expected_run_id=manifest["run_id"])
+
+
+def test_eve_attachment_rejects_flow_interval_outside_capture_range(tmp_path, monkeypatch):
+    _, rows, manifest, _ = _produce(tmp_path, monkeypatch)
+    row = rows[0]
+    five = row["five_tuple"]
+    provenance = row["envelope"]["timestamp_provenance"]
+    inside = provenance["flow_first_timestamp"]
+    outside = (
+        datetime.fromisoformat(provenance["flow_last_timestamp"].replace("Z", "+00:00"))
+        + timedelta(seconds=1)
+    ).isoformat().replace("+00:00", "Z")
+    events = [{
+        "event_type": "flow", "timestamp": outside,
+        "src_ip": five["src_ip"], "src_port": five["src_port"],
+        "dest_ip": five["dest_ip"], "dest_port": five["dest_port"],
+        "proto": five["proto"], "flow_id": str(five["dest_port"]),
+        "flow": {"start": inside, "end": outside},
+    }]
+
+    with pytest.raises(ValueError, match="do not match signed PCAP flow timestamps"):
+        attach_hybrid_to_eve(events, [row], expected_run_id=manifest["run_id"])
+
+
+def test_eve_attachment_rejects_event_timestamp_before_flow_end(tmp_path, monkeypatch):
+    _, rows, manifest, _ = _produce(tmp_path, monkeypatch)
+    row = rows[0]
+    five = row["five_tuple"]
+    provenance = row["envelope"]["timestamp_provenance"]
+    start = provenance["flow_first_timestamp"]
+    end = provenance["flow_last_timestamp"]
+    events = [{
+        "event_type": "flow", "timestamp": start,
+        "src_ip": five["src_ip"], "src_port": five["src_port"],
+        "dest_ip": five["dest_ip"], "dest_port": five["dest_port"],
+        "proto": five["proto"], "flow_id": str(five["dest_port"]),
+        "flow": {"start": start, "end": end},
+    }]
+
+    with pytest.raises(ValueError, match="timestamp precedes flow end"):
+        attach_hybrid_to_eve(events, [row], expected_run_id=manifest["run_id"])
+
+
+def test_eve_attachment_rejects_non_numeric_flow_id(tmp_path, monkeypatch):
+    _, rows, manifest, _ = _produce(tmp_path, monkeypatch)
+    row = rows[0]
+    five = row["five_tuple"]
+    timestamp = row["envelope"]["timestamp_provenance"]["flow_first_timestamp"]
+    events = [{
+        "event_type": "flow", "timestamp": timestamp,
+        "src_ip": five["src_ip"], "src_port": five["src_port"],
+        "dest_ip": five["dest_ip"], "dest_port": five["dest_port"],
+        "proto": five["proto"], "flow_id": "not-a-flow-id",
+        "flow": {"start": timestamp, "end": timestamp},
+    }]
+
+    with pytest.raises(ValueError, match="flow_id is invalid"):
+        attach_hybrid_to_eve(events, [row], expected_run_id=manifest["run_id"])
+
+
 def test_eve_attachment_rejects_remapped_tuple_even_when_tuple_set_matches(tmp_path, monkeypatch):
     _, rows, manifest, _ = _produce(tmp_path, monkeypatch)
     rows[0]["five_tuple"], rows[1]["five_tuple"] = rows[1]["five_tuple"], rows[0]["five_tuple"]
     events = []
     for row in rows:
         five = row["five_tuple"]
-        timestamp = row["envelope"]["timestamp_provenance"]["first_timestamp"]
+        timestamp = row["envelope"]["timestamp_provenance"]["flow_last_timestamp"]
         events.append({
             "event_type": "flow", "timestamp": timestamp,
             "src_ip": five["src_ip"], "src_port": five["src_port"],
             "dest_ip": five["dest_ip"], "dest_port": five["dest_port"],
             "proto": five["proto"], "flow_id": str(five["dest_port"]),
+            "flow": {
+                "start": timestamp,
+                "end": row["envelope"]["timestamp_provenance"]["flow_last_timestamp"],
+            },
         })
 
     with pytest.raises(ValueError, match="does not match the signed flow tuple"):
@@ -204,12 +343,16 @@ def test_eve_attachment_verifies_sequences_independent_of_eve_arrival_order(tmp_
     events = []
     for row in reversed(rows):
         five = row["five_tuple"]
-        timestamp = row["envelope"]["timestamp_provenance"]["first_timestamp"]
+        timestamp = row["envelope"]["timestamp_provenance"]["flow_last_timestamp"]
         events.append({
             "event_type": "flow", "timestamp": timestamp,
             "src_ip": five["src_ip"], "src_port": five["src_port"],
             "dest_ip": five["dest_ip"], "dest_port": five["dest_port"],
             "proto": five["proto"], "flow_id": str(five["dest_port"]),
+            "flow": {
+                "start": row["envelope"]["timestamp_provenance"]["flow_first_timestamp"],
+                "end": timestamp,
+            },
         })
 
     derived = attach_hybrid_to_eve(events, rows, expected_run_id=manifest["run_id"])
