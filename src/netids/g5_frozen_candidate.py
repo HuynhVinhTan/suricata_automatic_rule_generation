@@ -487,7 +487,7 @@ def build_frozen_owner_authorization(
     candidate, replay, *, replay_public_pem, owner_private_pem,
     owner_private_password, owner_public_pem, runtime_public_pem, approver_identity,
     isolated_root, runtime_id, target_vm, interface, nonce, now=None,
-    budget_manifest=None,
+    budget_manifest=None, verified_dependency_inventory=None,
 ):
     """Sign separate, candidate-specific one-shot owner authorization."""
     from netids.key_pins import require_pinned_frozen_g5_role_keys
@@ -534,10 +534,24 @@ def build_frozen_owner_authorization(
     }
     if budget_manifest is not None:
         from netids.g5_runtime_budget import (
-            budget_manifest_sha256, verify_execution_budget_manifest,
+            budget_manifest_sha256, verify_dependency_inventory_contents,
+            verify_execution_budget_manifest,
         )
         _require(isinstance(budget_manifest, dict), "execution budget manifest is required")
-        _require(verify_execution_budget_manifest(budget_manifest), "execution budget manifest is incomplete or invalid")
+        _require(
+            isinstance(verified_dependency_inventory, (list, tuple))
+            and verify_execution_budget_manifest(
+                budget_manifest, require_dependency_binding=True,
+                expected_dependency_inventory=verified_dependency_inventory,
+            ),
+            "dependency-bound execution budget manifest is required",
+        )
+        _require(
+            verify_dependency_inventory_contents(
+                verified_dependency_inventory, allowed_root=isolated_root,
+            ),
+            "configuration dependency contents changed before owner signing",
+        )
         _require(budget_manifest.get("candidate_id") == candidate["candidate_id"], "budget candidate mismatch")
         _require(budget_manifest.get("replay_attestation_sha256") == _digest(replay), "budget replay mismatch")
         _require(isinstance(budget_manifest.get("attempt_id"), str) and budget_manifest["attempt_id"], "budget attempt identity is missing")
@@ -589,7 +603,13 @@ def verify_frozen_owner_authorization(
                 budget_manifest_sha256, verify_execution_budget_manifest,
             )
             _require(isinstance(budget_manifest, dict), "bound execution budget is required")
-            _require(verify_execution_budget_manifest(budget_manifest), "bound execution budget is incomplete or invalid")
+            _require(
+                verify_execution_budget_manifest(
+                    budget_manifest,
+                    require_dependency_binding=require_budget_binding,
+                ),
+                "bound execution budget is incomplete or invalid",
+            )
             _require(authorization.get("budget_manifest_sha256") == budget_manifest_sha256(budget_manifest), "execution budget manifest mismatch")
             _require(authorization.get("complete_execution_budget_seconds") == budget_manifest.get("complete_execution_budget_seconds"), "execution budget duration mismatch")
             _require(authorization.get("outer_authorization_budget_seconds") == budget_manifest.get("outer_authorization_budget_seconds"), "outer authorization budget mismatch")

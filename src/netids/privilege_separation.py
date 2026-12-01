@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import re
-import shutil
 import stat
 import subprocess
 import tempfile
@@ -691,7 +690,8 @@ def referenced_configuration_files(
 def confine_configuration_references(
     configuration: dict, source_config: Path, *, attempt_root: Path, allowed_root: Path,
     materialize: bool = True, return_dependencies: bool = False,
-) -> dict | tuple[dict, tuple[Path, ...]]:
+    return_materialized_inventory: bool = False,
+):
     """Plan or copy approved dependencies and rewrite YAML references."""
     import copy
 
@@ -701,6 +701,7 @@ def confine_configuration_references(
     if _protected(attempt_root):
         raise PrivilegeSeparationError("attempt-local reference path is protected")
     mapping: dict[Path, Path] = {}
+    materialized_inventory: list[dict[str, str]] = []
     yaml_rewritten: set[Path] = set()
     active: set[Path] = set()
 
@@ -728,22 +729,44 @@ def confine_configuration_references(
         try:
             if yaml_required:
                 try:
-                    document = yaml.safe_load(source.read_text(encoding="utf-8"))
+                    source_bytes = source.read_bytes()
+                    document = yaml.safe_load(source_bytes.decode("utf-8"))
                 except (OSError, UnicodeError, yaml.YAMLError) as exc:
                     raise PrivilegeSeparationError("nested YAML include is unreadable") from exc
                 rewritten = rewrite_document(document, source, destination)
+                materialized_bytes = yaml.safe_dump(
+                    rewritten, sort_keys=False,
+                ).encode("utf-8")
                 if materialize:
                     destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    with destination.open("x", encoding="utf-8") as output:
-                        yaml.safe_dump(rewritten, output, sort_keys=False)
+                    with destination.open("xb") as output:
+                        output.write(materialized_bytes)
+                source_digest = hashlib.sha256(source_bytes).hexdigest()
+                materialized_digest = hashlib.sha256(materialized_bytes).hexdigest()
                 yaml_rewritten.add(source)
-            elif materialize:
-                destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                with source.open("rb") as input_file, destination.open("xb") as output_file:
-                    shutil.copyfileobj(input_file, output_file)
+            else:
+                source_digest_builder = hashlib.sha256()
+                if materialize:
+                    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    with source.open("rb") as input_file, destination.open("xb") as output_file:
+                        for block in iter(lambda: input_file.read(1024 * 1024), b""):
+                            source_digest_builder.update(block)
+                            output_file.write(block)
+                else:
+                    with source.open("rb") as input_file:
+                        for block in iter(lambda: input_file.read(1024 * 1024), b""):
+                            source_digest_builder.update(block)
+                source_digest = source_digest_builder.hexdigest()
+                materialized_digest = source_digest
         finally:
             active.remove(source)
         mapping[source] = destination
+        materialized_inventory.append({
+            "source_path": str(source),
+            "source_sha256": source_digest,
+            "materialized_path": str(destination),
+            "materialized_sha256": materialized_digest,
+        })
         return destination
 
     def rewrite_value(value: object, base: Path, destination_parent: Path, *, yaml_required=False) -> str:
@@ -803,6 +826,11 @@ def confine_configuration_references(
     finally:
         active.remove(source_config)
     dependencies = tuple(mapping.values())
+    if return_materialized_inventory:
+        inventory = tuple(materialized_inventory)
+        if return_dependencies:
+            return confined, dependencies, inventory
+        return confined, inventory
     return (confined, dependencies) if return_dependencies else confined
 
 

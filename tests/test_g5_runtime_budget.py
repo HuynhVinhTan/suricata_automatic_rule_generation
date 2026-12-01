@@ -1,4 +1,6 @@
+import hashlib
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -141,6 +143,68 @@ def test_budget_manifest_recalculation_rejects_claimed_total_or_acl_tampering():
     tampered = dict(manifest)
     tampered["complete_execution_budget_seconds"] -= 1
     assert not api.verify_execution_budget_manifest(tampered)
+
+
+def test_dependency_bound_manifest_verifies_inputs_and_keeps_legacy_v2_compatible():
+    api = _budget_api()
+    dependency_inventory = [
+        {"path": str(Path(__file__).resolve()), "sha256": "c" * 64},
+        {"path": str(Path(__file__).resolve().parent / "test_isolated_runtime_preflight.py"), "sha256": "d" * 64},
+    ]
+    legacy = _build(api)
+    assert legacy["schema_version"] == "g5_frozen_execution_budget_v2"
+    assert api.verify_execution_budget_manifest(legacy)
+    assert not api.verify_execution_budget_manifest(legacy, require_dependency_binding=True)
+
+    manifest = _build(api, dependency_inventory=dependency_inventory)
+    assert manifest["schema_version"] == "g5_frozen_execution_budget_v3"
+    assert manifest["dependency_inventory"] == dependency_inventory
+    assert api.verify_execution_budget_manifest(
+        manifest, require_dependency_binding=True,
+        expected_dependency_inventory=dependency_inventory,
+    )
+
+    changed = dict(manifest)
+    changed["dependency_inventory"] = [
+        dict(item) for item in dependency_inventory
+    ]
+    changed["dependency_inventory"][0]["sha256"] = "e" * 64
+    assert not api.verify_execution_budget_manifest(
+        changed, require_dependency_binding=True,
+        expected_dependency_inventory=dependency_inventory,
+    )
+
+
+def test_dependency_content_verification_rejects_changed_bytes_at_same_path(tmp_path):
+    api = _budget_api()
+    dependency = tmp_path / "classification.config"
+    dependency.write_bytes(b"classification original\n")
+    inventory = [{
+        "path": str(dependency.resolve()),
+        "sha256": hashlib.sha256(dependency.read_bytes()).hexdigest(),
+    }]
+    assert api.verify_dependency_inventory_contents(inventory, allowed_root=tmp_path)
+
+    dependency.write_bytes(b"classification changed\n")
+
+    assert not api.verify_dependency_inventory_contents(inventory, allowed_root=tmp_path)
+
+
+@pytest.mark.parametrize(
+    "inventory",
+    [
+        [{"path": "relative.config", "sha256": "a" * 64}],
+        [{"path": "/isolated/a.config", "sha256": "bad"}],
+        [
+            {"path": "/isolated/a.config", "sha256": "a" * 64},
+            {"path": "/isolated/a.config", "sha256": "b" * 64},
+        ],
+    ],
+)
+def test_dependency_manifest_rejects_incomplete_or_ambiguous_inventory(inventory):
+    api = _budget_api()
+    with pytest.raises(api.BudgetError, match="dependency inventory"):
+        _build(api, dependency_inventory=inventory)
 
 
 def test_budget_manifest_requires_acl_target_identity_digest():

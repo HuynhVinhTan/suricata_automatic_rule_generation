@@ -84,8 +84,12 @@ def prepare_budget_manifest(
         ).hexdigest(),
         attempt_id=attempt_id,
         isolated_config_sha256=runtime_plan["effective_config_sha256"],
+        dependency_inventory=runtime_plan["dependency_inventory"],
     )
-    if not verify_execution_budget_manifest(manifest):
+    if not verify_execution_budget_manifest(
+        manifest, require_dependency_binding=True,
+        expected_dependency_inventory=runtime_plan["dependency_inventory"],
+    ):
         raise ValueError("derived budget manifest did not verify by recalculation")
     return manifest
 

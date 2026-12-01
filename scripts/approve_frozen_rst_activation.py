@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from netids.g5_frozen_candidate import build_frozen_owner_authorization, verify_frozen_candidate
+from netids.isolated_suricata_runtime import IsolatedRuntimeError, plan_effective_runtime_configuration
 from netids.lifecycle_ed25519 import public_key_fingerprint
 from netids.g5_runtime_budget import (
     budget_manifest_sha256, enforce_owner_signing_delay,
@@ -39,6 +40,7 @@ def main(argv=None):
     parser.add_argument("--owner-public", type=Path, required=True)
     parser.add_argument("--runtime-public", type=Path, required=True)
     parser.add_argument("--isolated-root", required=True)
+    parser.add_argument("--isolated-yaml", type=Path, required=True)
     parser.add_argument("--runtime-id", required=True)
     parser.add_argument("--target-vm", required=True)
     parser.add_argument("--interface", required=True)
@@ -54,8 +56,21 @@ def main(argv=None):
     replay_public = args.replay_public.read_bytes()
     owner_public = args.owner_public.read_bytes()
     try:
-        if not verify_execution_budget_manifest(budget):
-            raise ValueError("execution budget manifest does not recalculate exactly")
+        if not verify_execution_budget_manifest(budget, require_dependency_binding=True):
+            raise ValueError("dependency-bound execution budget manifest does not recalculate exactly")
+        try:
+            runtime_plan = plan_effective_runtime_configuration(
+                args.isolated_yaml, root=Path(args.isolated_root),
+                attempt_id=budget["attempt_id"],
+            )
+        except (IsolatedRuntimeError, OSError, ValueError, KeyError) as exc:
+            raise ValueError("could not verify current isolated configuration dependencies") from exc
+        if (
+            runtime_plan["effective_config_sha256"] != budget.get("isolated_config_sha256")
+            or runtime_plan["dependency_inventory"] != budget.get("dependency_inventory")
+            or runtime_plan["acl_operation_plan"] != budget.get("acl_operation_plan")
+        ):
+            raise ValueError("current isolated configuration or dependencies differ from the budget")
         verify_frozen_candidate(candidate, candidate.get("baseline_comparison"))
         print(f"Candidate ID: {candidate['candidate_id']}")
         print(f"SID: {candidate['sid']}; rule file SHA256: {candidate['rule_file_sha256']}")
@@ -79,6 +94,7 @@ def main(argv=None):
             isolated_root=args.isolated_root, runtime_id=args.runtime_id,
             target_vm=args.target_vm, interface=args.interface, nonce=secrets.token_hex(16),
             budget_manifest=budget,
+            verified_dependency_inventory=runtime_plan["dependency_inventory"],
         )
         approved = datetime.fromisoformat(authorization["approved_at"])
         expires = datetime.fromisoformat(authorization["expires_at"])

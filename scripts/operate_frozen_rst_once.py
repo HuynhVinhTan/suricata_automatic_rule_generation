@@ -114,7 +114,9 @@ def _plan_frozen_runtime_admission(
     isolated_root, attempt_id,
 ):
     """Pure Stage A: bind the signed budget to all exact inputs before writes."""
-    if not verify_execution_budget_manifest(budget_manifest):
+    if not verify_execution_budget_manifest(
+        budget_manifest, require_dependency_binding=True,
+    ):
         raise OperationError("execution budget manifest does not recalculate exactly")
     if (
         budget_manifest.get("candidate_id") != candidate.get("candidate_id")
@@ -146,6 +148,8 @@ def _plan_frozen_runtime_admission(
     )
     if plan["effective_config_sha256"] != budget_manifest.get("isolated_config_sha256"):
         raise OperationError("effective isolated configuration hash mismatch")
+    if plan["dependency_inventory"] != budget_manifest.get("dependency_inventory"):
+        raise OperationError("configuration dependency inventory differs from signed budget")
     if plan["stats_interval_seconds"] != budget_manifest.get("stats_interval_seconds"):
         raise OperationError("effective stats.interval differs from signed budget")
     if plan["acl_operation_plan"] != budget_manifest.get("acl_operation_plan"):

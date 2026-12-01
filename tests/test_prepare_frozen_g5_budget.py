@@ -57,7 +57,8 @@ def test_budget_preparation_binds_six_real_pcaps_and_is_read_only(tmp_path, monk
     manifest = budget_cli.prepare_budget_manifest(**values)
 
     assert verify_execution_budget_manifest(manifest)
-    assert manifest["schema_version"] == "g5_frozen_execution_budget_v2"
+    assert manifest["schema_version"] == "g5_frozen_execution_budget_v3"
+    assert manifest["dependency_inventory"] == []
     assert [item["case"] for item in manifest["probes"]] == [case for case, _ in CASES]
     assert all(item["packet_count"] == 1 for item in manifest["probes"])
     assert all(len(item["pcap_sha256"]) == 64 for item in manifest["probes"])
@@ -65,6 +66,44 @@ def test_budget_preparation_binds_six_real_pcaps_and_is_read_only(tmp_path, monk
     assert config.read_bytes() == original_config
     assert not (root / "attempts" / "attempt-budget-cli").exists()
     assert list(root.iterdir()) == [config]
+
+
+def test_budget_preparation_binds_all_nested_configuration_dependencies(tmp_path, monkeypatch):
+    values, root, config = _inputs(tmp_path, monkeypatch)
+    classification = root / "classification.config"
+    nested = root / "nested.yaml"
+    reference = root / "reference.config"
+    extra_rules = root / "rules" / "legacy.rules"
+    extra_rules.parent.mkdir()
+    classification.write_text("config classification: test\n", encoding="utf-8")
+    reference.write_text("config reference: test\n", encoding="utf-8")
+    extra_rules.write_text("alert tcp any any -> any any (sid:1; rev:1;)\n", encoding="utf-8")
+    nested.write_text(
+        "reference-config-file: reference.config\n"
+        "default-rule-path: rules\n"
+        "rule-files: [legacy.rules]\n",
+        encoding="utf-8",
+    )
+    config.write_text(
+        "af-packet:\n  - interface: lo\n"
+        "classification-file: classification.config\n"
+        "include: nested.yaml\n"
+        "outputs:\n  - eve-log:\n      enabled: true\n      filename: eve.json\n      types: [alert]\n",
+        encoding="utf-8",
+    )
+
+    manifest = budget_cli.prepare_budget_manifest(**values)
+
+    expected = [classification, nested, reference, extra_rules]
+    assert manifest["dependency_inventory"] == [
+        {"path": str(path.resolve()), "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+        for path in expected
+    ]
+    assert verify_execution_budget_manifest(
+        manifest, require_dependency_binding=True,
+        expected_dependency_inventory=manifest["dependency_inventory"],
+    )
+    assert not (root / "attempts" / values["attempt_id"]).exists()
 
 
 def test_budget_preparation_rejects_hash_mismatch_without_writes(tmp_path, monkeypatch):

@@ -148,8 +148,12 @@ key must never enter Git, `.runtime-staging/`, or VM transfer bundles.
 ## 4. Separate owner authorization
 
 The owner reviews the exact candidate ID, freeze/cohort/baseline hashes, target,
-loopback interface, and mandatory rollback. The command prompts for the exact
-authorization phrase and the encrypted owner-key passphrase:
+loopback interface, and mandatory rollback. New `g5_frozen_execution_budget_v3`
+manifests bind every resolved configuration dependency path and SHA256. The
+owner CLI recalculates that inventory and the effective configuration before
+showing its signing prompt. Historical v2 manifests remain verifiable, but
+cannot be used for a new budget-bound authorization. The command prompts for
+the exact authorization phrase and encrypted owner-key passphrase:
 
 ```powershell
 python -m scripts.approve_frozen_rst_activation `
@@ -160,6 +164,8 @@ python -m scripts.approve_frozen_rst_activation `
   --owner-public $env:LOCALAPPDATA\SuricataAI\keys\g5-owner-9103005\owner.pub.pem `
   --runtime-public C:\keys\g5-runtime-9103005.pub.pem `
   --isolated-root /home/tanhv/suricata-rule-review/isolated-lifecycle-9103005 `
+  --isolated-yaml /home/tanhv/suricata-rule-review/isolated-lifecycle-9103005/isolated.yaml `
+  --budget-manifest C:\g5-signed\sid9103005-budget.json `
   --runtime-id suricata-vm1:isolated-lifecycle-9103005:lo `
   --target-vm suricata-vm1 `
   --interface lo `

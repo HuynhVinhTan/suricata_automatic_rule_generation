@@ -57,9 +57,12 @@ def _admission_fixture(tmp_path, monkeypatch):
     monkeypatch.setattr("netids.isolated_suricata_runtime.validate_unix_socket_path", lambda path: path)
     root = tmp_path / "admission-root"
     root.mkdir()
+    classification = root / "classification.config"
+    classification.write_text("config classification: initial\n", encoding="utf-8")
     config = root / "isolated.yaml"
     config.write_text(
         "af-packet:\n  - interface: lo\n"
+        "classification-file: classification.config\n"
         "outputs:\n  - eve-log:\n      enabled: true\n      filename: eve.json\n      types: [alert]\n"
         "stats:\n  interval: 8\n", encoding="utf-8",
     )
@@ -85,6 +88,7 @@ def _admission_fixture(tmp_path, monkeypatch):
         replay_attestation_sha256=operate_frozen_rst_once._digest(replay),
         attempt_id="attempt-admission",
         isolated_config_sha256=plan["effective_config_sha256"],
+        dependency_inventory=plan["dependency_inventory"],
     )
     return {
         "candidate": {"candidate_id": "c" * 64}, "replay": replay,
@@ -426,6 +430,97 @@ def test_pure_runtime_plan_binds_effective_config_and_acl_without_namespace_muta
     assert not plan["attempt_root"].exists()
 
 
+def _dependency_runtime(root, template, attempt_id, plan):
+    runtime = object.__new__(IsolatedSuricataRuntime)
+    runtime.root = root
+    runtime.config_source = template
+    runtime.attempt_id = attempt_id
+    runtime.attempt_root = root / "attempts" / attempt_id
+    runtime.socket_path = runtime.attempt_root / "runtime" / "lab-suricata.socket"
+    runtime.active_rules = runtime.attempt_root / "rules" / "active.rules"
+    runtime.config = runtime.attempt_root / "suricata.yaml"
+    runtime.logdir = runtime.attempt_root / "logs"
+    runtime.validation_logdir = runtime.attempt_root / "validation-logs"
+    runtime.diagnostic_path = runtime.logdir / "runtime-diagnostics.jsonl"
+    runtime.admitted_plan = plan
+    return runtime
+
+
+def _dependency_config(root):
+    dependency = root / "classification.config"
+    dependency.write_text("config classification: original\n", encoding="utf-8")
+    threshold = root / "threshold.config"
+    threshold.write_text("threshold: original\n", encoding="utf-8")
+    nested = root / "nested.yaml"
+    nested.write_text("threshold-file: threshold.config\n", encoding="utf-8")
+    template = root / "isolated.yaml"
+    template.write_text(
+        "af-packet:\n  - interface: lo\n"
+        "classification-file: classification.config\n"
+        "include: nested.yaml\n"
+        "outputs:\n  - eve-log:\n      enabled: true\n      filename: eve.json\n      types: [alert]\n",
+        encoding="utf-8",
+    )
+    return template, dependency
+
+
+def test_runtime_rejects_dependency_changed_after_admission_before_copy(tmp_path, monkeypatch):
+    monkeypatch.setattr("netids.isolated_suricata_runtime.validate_unix_socket_path", lambda path: path)
+    root = tmp_path / "isolated"
+    root.mkdir()
+    template, dependency = _dependency_config(root)
+    plan = plan_effective_runtime_configuration(template, root=root, attempt_id="a1")
+    dependency.write_text("config classification: changed\n", encoding="utf-8")
+
+    runtime = _dependency_runtime(root, template, "a1", plan)
+    with pytest.raises(IsolatedRuntimeError, match="dependency.*changed"):
+        runtime._prepare_attempt_namespace()
+
+    assert not runtime.attempt_root.exists()
+
+
+def test_runtime_rejects_dependency_copy_changed_during_materialization(tmp_path, monkeypatch):
+    monkeypatch.setattr("netids.isolated_suricata_runtime.validate_unix_socket_path", lambda path: path)
+    root = tmp_path / "isolated"
+    root.mkdir()
+    template, dependency = _dependency_config(root)
+    plan = plan_effective_runtime_configuration(template, root=root, attempt_id="a2")
+    original = runtime_module.confine_configuration_references
+
+    def copy_then_change(*args, **kwargs):
+        result = original(*args, **kwargs)
+        copied = root / "attempts" / "a2" / "references" / "classification.config"
+        copied.write_text("config classification: tampered\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(runtime_module, "confine_configuration_references", copy_then_change)
+    runtime = _dependency_runtime(root, template, "a2", plan)
+    with pytest.raises(IsolatedRuntimeError, match="(?i)materialized dependency.*changed"):
+        runtime._prepare_attempt_namespace()
+
+    assert dependency.read_text(encoding="utf-8") == "config classification: original\n"
+
+
+def test_runtime_rejects_nested_yaml_copy_changed_during_materialization(tmp_path, monkeypatch):
+    monkeypatch.setattr("netids.isolated_suricata_runtime.validate_unix_socket_path", lambda path: path)
+    root = tmp_path / "isolated"
+    root.mkdir()
+    template, _dependency = _dependency_config(root)
+    plan = plan_effective_runtime_configuration(template, root=root, attempt_id="a3")
+    original = runtime_module.confine_configuration_references
+
+    def copy_then_change(*args, **kwargs):
+        result = original(*args, **kwargs)
+        copied = root / "attempts" / "a3" / "references" / "nested.yaml"
+        copied.write_text("threshold-file: tampered.config\n", encoding="utf-8")
+        return result
+
+    monkeypatch.setattr(runtime_module, "confine_configuration_references", copy_then_change)
+    runtime = _dependency_runtime(root, template, "a3", plan)
+    with pytest.raises(IsolatedRuntimeError, match="(?i)materialized dependency.*changed"):
+        runtime._prepare_attempt_namespace()
+
+
 def test_failure_without_runtime_reports_cleanup_only_when_attempt_is_absent(tmp_path):
     absent = tmp_path / "attempts" / "attempt-absent"
     state = operate_frozen_rst_once._cleanup_state_without_runtime(absent)
@@ -452,10 +547,11 @@ def test_admission_binds_actual_pcaps_effective_config_stats_and_acl_plan(tmp_pa
     assert admitted["stats_interval_seconds"] == 8.0
     assert admitted["effective_config_sha256"] == values["budget_manifest"]["isolated_config_sha256"]
     assert admitted["acl_operation_plan"] == values["budget_manifest"]["acl_operation_plan"]
+    assert admitted["dependency_inventory"] == values["budget_manifest"]["dependency_inventory"]
     assert not (values["isolated_root"] / "attempts" / values["attempt_id"]).exists()
 
 
-@pytest.mark.parametrize("tamper", ["config_hash", "stats_interval", "acl_plan", "packet_count", "label", "pcap_hash", "replay_hash"])
+@pytest.mark.parametrize("tamper", ["config_hash", "stats_interval", "acl_plan", "packet_count", "label", "pcap_hash", "replay_hash", "dependency"])
 def test_admission_rejects_any_signed_input_mismatch(tmp_path, monkeypatch, tamper):
     values = _admission_fixture(tmp_path, monkeypatch)
     manifest = values["budget_manifest"]
@@ -475,6 +571,10 @@ def test_admission_rejects_any_signed_input_mismatch(tmp_path, monkeypatch, tamp
         path.write_bytes(path.read_bytes() + b"tamper")
     elif tamper == "replay_hash":
         manifest["replay_attestation_sha256"] = "e" * 64
+    elif tamper == "dependency":
+        (values["isolated_root"] / "classification.config").write_text(
+            "config classification: tampered\n", encoding="utf-8",
+        )
     with pytest.raises(OperationError):
         operate_frozen_rst_once._plan_frozen_runtime_admission(**values)
 

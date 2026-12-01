@@ -209,16 +209,33 @@ def plan_effective_runtime_configuration(
     _config_safe(template_path, Path(root))
     try:
         template = yaml.safe_load(template_path.read_text(encoding="utf-8"))
-        confined, references = confine_configuration_references(
+        dependency_inventory = _configuration_dependency_inventory(
+            template, template_path, allowed_root=Path(root),
+        )
+        confined, references, materialized_dependencies = confine_configuration_references(
             template, template_path, attempt_root=attempt_root,
             allowed_root=Path(root), materialize=False, return_dependencies=True,
+            return_materialized_inventory=True,
         )
+        planned_source_dependencies = sorted(
+            (
+                {"path": item["source_path"], "sha256": item["source_sha256"]}
+                for item in materialized_dependencies
+            ),
+            key=lambda entry: entry["path"],
+        )
+        if planned_source_dependencies != dependency_inventory:
+            raise IsolatedRuntimeError("Configuration dependencies changed during pure runtime planning")
         active_rules = attempt_root / "rules" / "active.rules"
         logdir = attempt_root / "logs"
         effective_text = generate_effective_suricata_configuration(
             confined, active_rules=active_rules, socket_path=socket_path,
         )
         effective = yaml.safe_load(effective_text)
+        if dependency_inventory != _configuration_dependency_inventory(
+            template, template_path, allowed_root=Path(root),
+        ):
+            raise IsolatedRuntimeError("Configuration dependencies changed during pure runtime planning")
         stats = effective.get("stats") if isinstance(effective, dict) else None
         interval = stats.get("interval") if isinstance(stats, dict) else None
         if type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0:
@@ -240,9 +257,53 @@ def plan_effective_runtime_configuration(
         "effective_config_sha256": hashlib.sha256(effective_text.encode("utf-8")).hexdigest(),
         "stats_interval_seconds": float(interval),
         "referenced_files": tuple(references),
+        "dependency_inventory": dependency_inventory,
+        "materialized_dependency_inventory": materialized_dependencies,
         "runtime_output_files": tuple(outputs),
         "acl_operation_plan": acl_plan,
     }
+
+
+def _configuration_dependency_inventory(
+    configuration: dict, config_path: Path, *, allowed_root: Path,
+) -> list[dict[str, str]]:
+    inventory = [
+        {"path": str(path.resolve()), "sha256": sha256_file(path)}
+        for path in referenced_configuration_files(
+            configuration, config_path, allowed_root=allowed_root,
+        )
+    ]
+    return sorted(inventory, key=lambda entry: entry["path"])
+
+
+def _verify_materialized_dependencies(
+    inventory: list[dict[str, str]], *, config_source: Path,
+    allowed_root: Path, attempt_root: Path,
+) -> None:
+    try:
+        configuration = yaml.safe_load(Path(config_source).read_text(encoding="utf-8"))
+        source_inventory = sorted(
+            (
+                {"path": item["source_path"], "sha256": item["source_sha256"]}
+                for item in inventory
+            ),
+            key=lambda entry: entry["path"],
+        )
+        if _configuration_dependency_inventory(
+            configuration, config_source, allowed_root=allowed_root,
+        ) != source_inventory:
+            raise IsolatedRuntimeError("Configuration dependency changed during materialization")
+        attempt = Path(attempt_root).resolve()
+        for item in inventory:
+            copied = Path(item["materialized_path"])
+            if (
+                copied.is_symlink() or not copied.is_file()
+                or not copied.resolve().is_relative_to(attempt)
+                or sha256_file(copied) != item["materialized_sha256"]
+            ):
+                raise IsolatedRuntimeError("Materialized dependency content changed")
+    except (OSError, UnicodeError, TypeError, ValueError, yaml.YAMLError) as exc:
+        raise IsolatedRuntimeError("Could not verify materialized configuration dependencies") from exc
 
 
 def validate_attempt_namespace(root: Path, attempt_id: str) -> tuple[Path, Path]:
@@ -647,6 +708,24 @@ class IsolatedSuricataRuntime:
             raise IsolatedRuntimeError("Isolated configuration template is missing or unsafe")
         _config_safe(self.config_source, self.root)
 
+        admitted_plan = getattr(self, "admitted_plan", None)
+        expected_dependencies = None
+        if admitted_plan is not None:
+            if not isinstance(admitted_plan, dict) or not isinstance(
+                admitted_plan.get("dependency_inventory"), list
+            ) or not isinstance(admitted_plan.get("materialized_dependency_inventory"), (list, tuple)):
+                raise IsolatedRuntimeError("Dependency-bound runtime admission is required")
+            expected_dependencies = admitted_plan["dependency_inventory"]
+            try:
+                template = yaml.safe_load(self.config_source.read_text(encoding="utf-8"))
+                current_dependencies = _configuration_dependency_inventory(
+                    template, self.config_source, allowed_root=self.root,
+                )
+            except (OSError, UnicodeError, TypeError, ValueError, yaml.YAMLError) as exc:
+                raise IsolatedRuntimeError("Could not verify configuration dependencies before materialization") from exc
+            if current_dependencies != expected_dependencies:
+                raise IsolatedRuntimeError("Configuration dependency changed after admission")
+
         attempts = self.root / "attempts"
         attempts.mkdir(mode=0o700, parents=True, exist_ok=True)
         if self.attempt_root.exists() or self.attempt_root.is_symlink():
@@ -660,10 +739,18 @@ class IsolatedSuricataRuntime:
 
         try:
             template = yaml.safe_load(self.config_source.read_text(encoding="utf-8"))
-            confined = confine_configuration_references(
+            confined, _references, materialized_dependencies = confine_configuration_references(
                 template, self.config_source, attempt_root=self.attempt_root,
-                allowed_root=self.root,
+                allowed_root=self.root, return_dependencies=True,
+                return_materialized_inventory=True,
             )
+            if expected_dependencies is not None:
+                _verify_materialized_dependencies(
+                    materialized_dependencies, config_source=self.config_source,
+                    allowed_root=self.root, attempt_root=self.attempt_root,
+                )
+                if materialized_dependencies != admitted_plan["materialized_dependency_inventory"]:
+                    raise IsolatedRuntimeError("Materialized dependency plan changed after admission")
             effective = generate_effective_suricata_configuration(
                 confined, active_rules=self.active_rules, socket_path=self.socket_path,
             )

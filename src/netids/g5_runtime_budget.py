@@ -7,6 +7,7 @@ import json
 import math
 import re
 from datetime import datetime
+from pathlib import Path
 from typing import Iterable, Mapping
 
 
@@ -22,6 +23,8 @@ SAFETY_MARGIN_SECONDS = 120.0
 SYNTAX_VALIDATION_SECONDS = 60.0
 SHUTDOWN_PHASE_SECONDS = 35.0
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_BUDGET_V2 = "g5_frozen_execution_budget_v2"
+_BUDGET_V3 = "g5_frozen_execution_budget_v3"
 
 EXPECTED_PROBES = (
     ("N1", "NORMAL"), ("A1", "ATTACK"),
@@ -104,6 +107,53 @@ def enforce_runtime_prompt_delay(
     return remaining
 
 
+def _normalize_dependency_inventory(inventory) -> list[dict[str, str]]:
+    if not isinstance(inventory, (list, tuple)):
+        raise BudgetError("dependency inventory must be a list")
+    normalized = []
+    seen = set()
+    for item in inventory:
+        if not isinstance(item, Mapping) or set(item) != {"path", "sha256"}:
+            raise BudgetError("dependency inventory entry is invalid")
+        path = item["path"]
+        digest = item["sha256"]
+        if (
+            not isinstance(path, str) or not path or "\x00" in path
+            or "\n" in path or "\r" in path or not Path(path).is_absolute()
+            or ".." in Path(path).parts
+            or not isinstance(digest, str) or not _SHA256.fullmatch(digest)
+        ):
+            raise BudgetError("dependency inventory path or SHA256 is invalid")
+        if path in seen:
+            raise BudgetError("dependency inventory contains a duplicate path")
+        seen.add(path)
+        normalized.append({"path": path, "sha256": digest})
+    return sorted(normalized, key=lambda entry: entry["path"])
+
+
+def verify_dependency_inventory_contents(inventory, *, allowed_root=None) -> bool:
+    """Check that bound dependency paths still contain their declared bytes."""
+    try:
+        normalized = _normalize_dependency_inventory(inventory)
+        root = Path(allowed_root).resolve() if allowed_root is not None else None
+        for item in normalized:
+            path = Path(item["path"])
+            if path.is_symlink() or not path.is_file():
+                return False
+            resolved = path.resolve()
+            if root is not None and not resolved.is_relative_to(root):
+                return False
+            digest = hashlib.sha256()
+            with resolved.open("rb") as source:
+                for block in iter(lambda: source.read(1024 * 1024), b""):
+                    digest.update(block)
+            if digest.hexdigest() != item["sha256"]:
+                return False
+        return True
+    except (OSError, TypeError, ValueError, BudgetError):
+        return False
+
+
 def build_execution_budget_manifest(
     probes: Iterable[Mapping],
     *,
@@ -113,6 +163,7 @@ def build_execution_budget_manifest(
     replay_attestation_sha256: str | None = None,
     attempt_id: str | None = None,
     isolated_config_sha256: str | None = None,
+    dependency_inventory=None,
 ) -> dict:
     if not isinstance(candidate_id, str) or not _SHA256.fullmatch(candidate_id):
         raise BudgetError("candidate ID must be a valid SHA256 identity")
@@ -254,8 +305,12 @@ def build_execution_budget_manifest(
         raise BudgetError("active phase budget exceeds the 300-second activation cap")
     if owner_threshold > MAX_OWNER_AUTHORIZATION_SECONDS:
         raise BudgetError("complete budget exceeds the 900-second authorization admission limit")
-    return {
-        "schema_version": "g5_frozen_execution_budget_v2",
+    normalized_dependencies = (
+        None if dependency_inventory is None
+        else _normalize_dependency_inventory(dependency_inventory)
+    )
+    manifest = {
+        "schema_version": _BUDGET_V2 if normalized_dependencies is None else _BUDGET_V3,
         "candidate_id": candidate_id,
         "replay_attestation_sha256": replay_attestation_sha256,
         "attempt_id": attempt_id,
@@ -281,13 +336,31 @@ def build_execution_budget_manifest(
             "final_safety_margin_seconds": SAFETY_MARGIN_SECONDS,
         },
     }
+    if normalized_dependencies is not None:
+        manifest["dependency_inventory"] = normalized_dependencies
+    return manifest
 
 
-def verify_execution_budget_manifest(manifest: Mapping) -> bool:
+def verify_execution_budget_manifest(
+    manifest: Mapping, *, require_dependency_binding=False,
+    expected_dependency_inventory=None,
+) -> bool:
     """Recalculate every phase from the declared frozen inputs and operation plan."""
-    if not isinstance(manifest, Mapping) or manifest.get("schema_version") != "g5_frozen_execution_budget_v2":
+    if not isinstance(manifest, Mapping):
+        return False
+    schema = manifest.get("schema_version")
+    if schema not in (_BUDGET_V2, _BUDGET_V3):
+        return False
+    if require_dependency_binding and schema != _BUDGET_V3:
         return False
     try:
+        inventory = manifest.get("dependency_inventory") if schema == _BUDGET_V3 else None
+        if schema == _BUDGET_V3:
+            inventory = _normalize_dependency_inventory(inventory)
+        if expected_dependency_inventory is not None:
+            expected = _normalize_dependency_inventory(expected_dependency_inventory)
+            if inventory != expected:
+                return False
         rebuilt = build_execution_budget_manifest(
             manifest["probes"],
             stats_interval_seconds=manifest["stats_interval_seconds"],
@@ -296,6 +369,7 @@ def verify_execution_budget_manifest(manifest: Mapping) -> bool:
             replay_attestation_sha256=manifest.get("replay_attestation_sha256"),
             attempt_id=manifest.get("attempt_id"),
             isolated_config_sha256=manifest.get("isolated_config_sha256"),
+            dependency_inventory=inventory,
         )
         return canonical_budget_manifest_bytes(rebuilt) == canonical_budget_manifest_bytes(manifest)
     except (BudgetError, KeyError, TypeError, ValueError):

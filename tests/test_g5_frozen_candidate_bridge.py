@@ -19,7 +19,7 @@ from netids.g5_frozen_candidate import (
     verify_frozen_runtime_result,
     _digest,
 )
-from netids.g5_runtime_budget import build_execution_budget_manifest
+from netids.g5_runtime_budget import build_execution_budget_manifest, verify_execution_budget_manifest
 from netids.lifecycle_ed25519 import generate_encrypted_keypair, private_key_matches_public, public_key_fingerprint, sign_record
 from netids.latency import LatencyTrace
 from netids.rule_lifecycle import RuleLifecycle
@@ -560,6 +560,9 @@ def test_frozen_bridge_owner_contract_reaches_real_lifecycle(tmp_path, monkeypat
         candidate, replay, owner, replay_public, owner_public, runtime_public,
         now=datetime.now(timezone.utc) + timedelta(hours=1),
     ) is False
+    dependency_path = tmp_path / "isolated-lab" / "classification.config"
+    dependency_path.parent.mkdir(parents=True, exist_ok=True)
+    dependency_path.write_bytes(b"classification: original\n")
     budget = build_execution_budget_manifest(
         [dict(next(p for p in replay["probe_plan"] if p["case"] == case), packet_count=1)
          for case in ("N1", "A1", "N2", "A2", "N3", "A3")],
@@ -577,7 +580,49 @@ def test_frozen_bridge_owner_contract_reaches_real_lifecycle(tmp_path, monkeypat
         candidate_id=candidate["candidate_id"],
         replay_attestation_sha256=_digest(replay),
         attempt_id="attempt-budget-test", isolated_config_sha256="b" * 64,
+        dependency_inventory=[{
+            "path": str(dependency_path.resolve()),
+            "sha256": hashlib.sha256(dependency_path.read_bytes()).hexdigest(),
+        }],
     )
+    assert verify_execution_budget_manifest(budget, require_dependency_binding=True)
+    legacy_budget = dict(budget)
+    legacy_budget.pop("dependency_inventory")
+    legacy_budget["schema_version"] = "g5_frozen_execution_budget_v2"
+    assert verify_execution_budget_manifest(legacy_budget)
+    with pytest.raises(FrozenCandidateError, match="dependency-bound"):
+        build_frozen_owner_authorization(
+            candidate, replay, replay_public_pem=replay_public,
+            owner_private_pem=owner_private, owner_private_password=b"owner-password",
+            owner_public_pem=owner_public, runtime_public_pem=runtime_public,
+            approver_identity="owner", isolated_root=str((tmp_path / "isolated-lab").resolve()),
+            runtime_id="suricata-vm1:isolated-lifecycle-9103005:lo",
+            target_vm="suricata-vm1", interface="lo", nonce="3" * 32,
+            budget_manifest=legacy_budget,
+        )
+    with pytest.raises(FrozenCandidateError, match="dependency-bound"):
+        build_frozen_owner_authorization(
+            candidate, replay, replay_public_pem=replay_public,
+            owner_private_pem=owner_private, owner_private_password=b"owner-password",
+            owner_public_pem=owner_public, runtime_public_pem=runtime_public,
+            approver_identity="owner", isolated_root=str((tmp_path / "isolated-lab").resolve()),
+            runtime_id="suricata-vm1:isolated-lifecycle-9103005:lo",
+            target_vm="suricata-vm1", interface="lo", nonce="4" * 32,
+            budget_manifest=budget,
+        )
+    dependency_path.write_bytes(b"classification: changed\n")
+    with pytest.raises(FrozenCandidateError, match="dependency contents changed"):
+        build_frozen_owner_authorization(
+            candidate, replay, replay_public_pem=replay_public,
+            owner_private_pem=owner_private, owner_private_password=b"owner-password",
+            owner_public_pem=owner_public, runtime_public_pem=runtime_public,
+            approver_identity="owner", isolated_root=str((tmp_path / "isolated-lab").resolve()),
+            runtime_id="suricata-vm1:isolated-lifecycle-9103005:lo",
+            target_vm="suricata-vm1", interface="lo", nonce="5" * 32,
+            budget_manifest=budget,
+            verified_dependency_inventory=budget["dependency_inventory"],
+        )
+    dependency_path.write_bytes(b"classification: original\n")
     bound = build_frozen_owner_authorization(
         candidate, replay, replay_public_pem=replay_public,
         owner_private_pem=owner_private, owner_private_password=b"owner-password",
@@ -586,6 +631,7 @@ def test_frozen_bridge_owner_contract_reaches_real_lifecycle(tmp_path, monkeypat
         runtime_id="suricata-vm1:isolated-lifecycle-9103005:lo",
         target_vm="suricata-vm1", interface="lo", nonce="2" * 32,
         budget_manifest=budget,
+        verified_dependency_inventory=budget["dependency_inventory"],
     )
     assert verify_frozen_owner_authorization(
         candidate, replay, bound, replay_public, owner_public, runtime_public,
