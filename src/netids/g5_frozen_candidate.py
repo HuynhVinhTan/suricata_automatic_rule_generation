@@ -25,7 +25,8 @@ from netids.latency import validate_latency_trace
 
 FROZEN_CANDIDATE_SCHEMA = "g5_frozen_rst_candidate_v1"
 FROZEN_REPLAY_SCHEMA = "g5_frozen_rst_replay_attestation_v1"
-FROZEN_OWNER_SCHEMA = "g5_frozen_owner_authorization_v1"
+FROZEN_OWNER_SCHEMA_V1 = "g5_frozen_owner_authorization_v1"
+FROZEN_OWNER_SCHEMA = "g5_frozen_owner_authorization_v2"
 FROZEN_RUNTIME_SCHEMA = "g5_frozen_runtime_acceptance_v3"
 FROZEN_REPLAY_DOMAIN = "g5-frozen-replay-v1"
 FROZEN_OWNER_DOMAIN = "g5-frozen-owner-v1"
@@ -486,6 +487,7 @@ def build_frozen_owner_authorization(
     candidate, replay, *, replay_public_pem, owner_private_pem,
     owner_private_password, owner_public_pem, runtime_public_pem, approver_identity,
     isolated_root, runtime_id, target_vm, interface, nonce, now=None,
+    budget_manifest=None,
 ):
     """Sign separate, candidate-specific one-shot owner authorization."""
     from netids.key_pins import require_pinned_frozen_g5_role_keys
@@ -504,8 +506,9 @@ def build_frozen_owner_authorization(
     _require(isinstance(nonce, str) and re.fullmatch(r"[0-9a-f]{32}", nonce), "invalid one-shot nonce")
     now = now or datetime.now(timezone.utc)
     _require(now.tzinfo is not None, "authorization time must be timezone-aware")
+    schema = FROZEN_OWNER_SCHEMA_V1 if budget_manifest is None else FROZEN_OWNER_SCHEMA
     record = {
-        "schema_version": FROZEN_OWNER_SCHEMA,
+        "schema_version": schema,
         "candidate_id": candidate["candidate_id"],
         "run_id": candidate["run_id"],
         "sid": SID,
@@ -529,6 +532,19 @@ def build_frozen_owner_authorization(
         "expires_at": (now + timedelta(minutes=15)).astimezone(timezone.utc).isoformat(),
         "nonce": nonce,
     }
+    if budget_manifest is not None:
+        from netids.g5_runtime_budget import budget_manifest_sha256
+        _require(isinstance(budget_manifest, dict), "execution budget manifest is required")
+        _require(budget_manifest.get("candidate_id") == candidate["candidate_id"], "budget candidate mismatch")
+        _require(budget_manifest.get("replay_attestation_sha256") == _digest(replay), "budget replay mismatch")
+        _require(isinstance(budget_manifest.get("attempt_id"), str) and budget_manifest["attempt_id"], "budget attempt identity is missing")
+        complete = budget_manifest.get("complete_execution_budget_seconds")
+        _require(type(complete) in (int, float) and math.isfinite(complete) and complete > 0, "budget duration is invalid")
+        record.update({
+            "attempt_id": budget_manifest["attempt_id"],
+            "budget_manifest_sha256": budget_manifest_sha256(budget_manifest),
+            "complete_execution_budget_seconds": float(complete),
+        })
     signed = sign_record(record, owner_private_pem, owner_private_password, domain=FROZEN_OWNER_DOMAIN)
     if not verify_record(signed, owner_public_pem, domain=FROZEN_OWNER_DOMAIN):
         raise FrozenCandidateError("owner private key does not match owner public key")
@@ -537,7 +553,7 @@ def build_frozen_owner_authorization(
 
 def verify_frozen_owner_authorization(
     candidate, replay, authorization, replay_public_pem, owner_public_pem,
-    runtime_public_pem, *, now=None,
+    runtime_public_pem, *, now=None, budget_manifest=None, require_budget_binding=False,
 ):
     from netids.key_pins import require_pinned_frozen_g5_role_keys
 
@@ -547,7 +563,7 @@ def verify_frozen_owner_authorization(
         require_pinned_frozen_g5_role_keys(
             replay_public_pem, owner_public_pem, runtime_public_pem
         )
-        _require(authorization.get("schema_version") == FROZEN_OWNER_SCHEMA, "owner authorization schema mismatch")
+        _require(authorization.get("schema_version") in (FROZEN_OWNER_SCHEMA_V1, FROZEN_OWNER_SCHEMA), "owner authorization schema mismatch")
         _require(authorization.get("candidate_id") == candidate["candidate_id"], "owner authorization candidate mismatch")
         _require(authorization.get("run_id") == candidate["run_id"], "owner authorization run mismatch")
         for field in ("sid", "rule_sha256", "rule_file_sha256", "freeze_sha256", "cohort_results_sha256", "baseline_rules_sha256"):
@@ -561,7 +577,17 @@ def verify_frozen_owner_authorization(
         expires = datetime.fromisoformat(authorization["expires_at"])
         _require(approved.tzinfo is not None and expires.tzinfo is not None, "owner authorization times must be timezone-aware")
         _require(expires > approved and expires > now and approved <= now + timedelta(minutes=5), "owner authorization expired or not yet valid")
-        _require(expires - approved <= timedelta(hours=24), "owner authorization window is too long")
+        _require(expires - approved <= timedelta(minutes=15), "owner authorization window is too long")
+        if authorization.get("schema_version") == FROZEN_OWNER_SCHEMA:
+            from netids.g5_runtime_budget import budget_manifest_sha256
+            _require(isinstance(budget_manifest, dict), "bound execution budget is required")
+            _require(authorization.get("budget_manifest_sha256") == budget_manifest_sha256(budget_manifest), "execution budget manifest mismatch")
+            _require(authorization.get("complete_execution_budget_seconds") == budget_manifest.get("complete_execution_budget_seconds"), "execution budget duration mismatch")
+            _require(authorization.get("attempt_id") == budget_manifest.get("attempt_id"), "execution budget attempt mismatch")
+            _require(budget_manifest.get("candidate_id") == candidate.get("candidate_id"), "execution budget candidate mismatch")
+            _require(budget_manifest.get("replay_attestation_sha256") == _digest(replay), "execution budget replay mismatch")
+        else:
+            _require(not require_budget_binding, "version 1 authorization does not bind an execution budget")
         _require(verify_record(authorization, owner_public_pem, domain=FROZEN_OWNER_DOMAIN), "invalid owner authorization signature")
     except (FrozenCandidateError, TypeError, ValueError):
         return False

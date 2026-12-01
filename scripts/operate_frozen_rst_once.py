@@ -34,6 +34,9 @@ from netids.isolated_suricata_runtime import (
     validate_attempt_namespace,
 )
 from netids.lifecycle_ed25519 import private_key_matches_public, sha256_file, sign_record
+from netids.g5_runtime_budget import (
+    enforce_runtime_prompt_delay, verify_execution_budget_manifest,
+)
 from netids.latency import LatencyTrace
 from netids.privilege_separation import require_root_operator_if_supported
 from netids.rule_lifecycle import RuleLifecycle
@@ -98,6 +101,17 @@ def _deadline_from_authorization(
         raise OperationError("signed authorization expiry is invalid") from exc
     if expires.tzinfo is None or started_at.tzinfo is None:
         raise OperationError("signed authorization expiry must include a timezone")
+    try:
+        approved = datetime.fromisoformat(str(authorization.get("approved_at", "")).replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise OperationError("signed authorization approval time is invalid") from exc
+    if approved.tzinfo is None:
+        raise OperationError("signed authorization approval time must include a timezone")
+    if expires <= started_at.astimezone(timezone.utc):
+        raise OperationError("signed authorization has expired")
+    lifetime = (expires - approved).total_seconds()
+    if not math.isfinite(lifetime) or lifetime <= 0 or lifetime > 900:
+        raise OperationError("signed authorization lifetime exceeds 900-second maximum")
     expires = expires.astimezone(timezone.utc)
     remaining = (expires - started_at.astimezone(timezone.utc)).total_seconds()
     if not math.isfinite(remaining) or remaining <= 0:
@@ -116,6 +130,7 @@ def execute_frozen_once(
     production_yaml, production_rules, isolated_yaml, isolated_root,
     attempt_id, probe_specs, audit_path, failure_path,
     runtime_private_pem, runtime_private_password,
+    budget_manifest=None,
 ):
     attempt_started_at = datetime.now(timezone.utc)
     started_monotonic = time.monotonic()
@@ -168,15 +183,33 @@ def execute_frozen_once(
     with latency.stage("owner_authorization_verification", component="human"):
         if not verify_frozen_owner_authorization(
             candidate, replay, owner, replay_public, owner_public, runtime_public,
-            now=attempt_started_at,
+            now=attempt_started_at, budget_manifest=budget_manifest,
+            require_budget_binding=True,
         ):
             raise OperationError("untrusted or mismatched frozen owner authorization")
+    if not isinstance(budget_manifest, dict):
+        raise OperationError("signed execution budget manifest is required")
+    if not verify_execution_budget_manifest(budget_manifest):
+        raise OperationError("execution budget manifest does not recalculate exactly")
+    if budget_manifest.get("attempt_id") != attempt_id:
+        raise OperationError("execution budget attempt does not match the requested attempt")
+    if budget_manifest.get("activation_window_seconds", 301) > 300:
+        raise OperationError("signed execution budget exceeds the 300-second activation cap")
     deadline, authorization_expires_at, authorization_remaining_at_start = (
         _deadline_from_authorization(
             owner, started_at=attempt_started_at, started_monotonic=started_monotonic,
         )
     )
     _check_outer_deadline(deadline)
+    try:
+        enforce_runtime_prompt_delay(
+            approved_at=datetime.fromisoformat(owner["approved_at"]),
+            prompt_completed_at=datetime.now(timezone.utc),
+            expires_at=datetime.fromisoformat(owner["expires_at"]),
+            complete_execution_budget_seconds=budget_manifest["complete_execution_budget_seconds"],
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise OperationError(str(exc)) from exc
     if (
         owner.get("runtime_id") != RUNTIME_ID
         or owner.get("target_vm") != VM1_HOST
@@ -224,6 +257,7 @@ def execute_frozen_once(
             normal_sha256=next(probe["pcap_sha256"] for probe in probe_plan if probe["label"] == "NORMAL"),
             probe_plan=probe_plan, deadline_monotonic=deadline,
             require_rollback_calibration=True,
+            expected_acl_operation_plan=budget_manifest["acl_operation_plan"],
             candidate_sid=SID, candidate_rule_sha256=candidate["rule_sha256"],
             root=isolated_root, attempt_id=attempt_id, latency_trace=latency,
         )
@@ -399,12 +433,17 @@ def main(argv=None):
         "production-yaml", "production-rules", "isolated-yaml", "isolated-root",
         "audit-path", "runtime-private",
         "evidence-output", "failure-output",
+        "budget-manifest",
     )
     for name in paths:
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--attempt-id", required=True)
     parser.add_argument("--probe", action="append", required=True, help="six CASE=ABSOLUTE_PATH entries from the signed cohort")
     args = parser.parse_args(argv)
+    try:
+        budget_manifest = json.loads(args.budget_manifest.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        parser.error(f"invalid budget manifest: {exc}")
     if args.evidence_output.exists() or args.failure_output.exists():
         parser.error("evidence/failure output exists; never overwrite")
     try:
@@ -426,6 +465,7 @@ def main(argv=None):
         audit_path=args.audit_path,
         failure_path=args.failure_output, runtime_private_pem=args.runtime_private.read_bytes(),
         runtime_private_password=password,
+        budget_manifest=budget_manifest,
     )
     _write_exclusive(args.evidence_output, evidence)
     print(f"Frozen runtime evidence saved: {args.evidence_output}")

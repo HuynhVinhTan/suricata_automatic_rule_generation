@@ -28,12 +28,14 @@ from pathlib import Path
 import yaml
 
 from netids.lifecycle_ed25519 import sha256_file
+from netids.g5_runtime_budget import calculate_replay_timeout
 from netids.privilege_separation import (
     AttemptAccessPaths, PrivilegeSeparationError, SERVICE_GID, SERVICE_GROUP,
     SERVICE_UID, SERVICE_USER, apply_attempt_acls,
     atomic_replace_with_acl, confine_configuration_references,
     lookup_service_account, read_process_identity, referenced_configuration_files,
-    prepare_runtime_output_files, remove_attempt_acls, require_root_operator_if_supported,
+    plan_acl_operations, prepare_runtime_output_files, remove_attempt_acls,
+    require_root_operator_if_supported, runtime_output_paths,
     verify_attempt_socket_path,
 )
 from netids.trusted_replay import SID, RULE_SHA, _config_safe
@@ -43,7 +45,13 @@ PROBE_BASELINE_SECONDS = 15.0
 PROBE_FLOW_TIMEOUT_SECONDS = 5
 PROBE_REPLAY_PACKETS_PER_SECOND = 150.0
 ACTIVATION_WINDOW_SECONDS = 300.0
-SOCKET_COMMAND_TIMEOUT_SECONDS = 75.0
+SOCKET_STARTUP_COMMAND_TIMEOUT_SECONDS = 2.0
+SOCKET_CALIBRATION_COMMAND_TIMEOUT_SECONDS = 2.0
+SOCKET_CANDIDATE_COMMAND_TIMEOUT_SECONDS = 5.0
+SOCKET_ROLLBACK_COMMAND_TIMEOUT_SECONDS = 5.0
+SOCKET_SHUTDOWN_COMMAND_TIMEOUT_SECONDS = 5.0
+CALIBRATION_TOTAL_SECONDS = 18.0
+ROLLBACK_PHASE_BUDGET_SECONDS = 15.0
 ROLLBACK_CALIBRATION_SAMPLES = 3
 ROLLBACK_RESERVE_FACTOR = 3.0
 ROLLBACK_RESERVE_FLOOR_SECONDS = 5.0
@@ -336,6 +344,7 @@ class IsolatedSuricataRuntime:
         negative_pcaps=(), negative_sha256s=(), probe_plan=(),
         deadline_monotonic=None, latency_trace=None,
         require_rollback_calibration=False,
+        expected_acl_operation_plan=None,
     ):
         self.root = Path(root)
         self.config_source = Path(config)
@@ -363,6 +372,7 @@ class IsolatedSuricataRuntime:
         self.deadline_monotonic = deadline_monotonic
         self.latency_trace = latency_trace
         self.require_rollback_calibration = bool(require_rollback_calibration)
+        self.expected_acl_operation_plan = expected_acl_operation_plan
         self.rollback_reload_samples = ()
         self.rollback_reserve_seconds = None
         self.activation_window_started_monotonic = None
@@ -535,7 +545,7 @@ class IsolatedSuricataRuntime:
             self._referenced_files = referenced_configuration_files(
                 configuration, self.config, allowed_root=self.attempt_root,
             )
-            runtime_output_files = prepare_runtime_output_files(configuration, self.logdir)
+            runtime_output_files = runtime_output_paths(configuration, self.logdir)
             self._acl_paths = AttemptAccessPaths(
                 attempt_root=self.attempt_root, runtime_dir=self.socket_path.parent,
                 rules_dir=self.active_rules.parent, active_rules=self.active_rules,
@@ -543,6 +553,14 @@ class IsolatedSuricataRuntime:
                 referenced_files=self._referenced_files,
                 runtime_output_files=runtime_output_files,
             )
+            actual_acl_plan = plan_acl_operations(self._acl_paths, active_rules_replacements=2)
+            if self.require_rollback_calibration and not isinstance(self.expected_acl_operation_plan, dict):
+                raise PrivilegeSeparationError("signed exact ACL operation plan is required")
+            if self.expected_acl_operation_plan is not None and actual_acl_plan != self.expected_acl_operation_plan:
+                raise PrivilegeSeparationError("effective runtime ACL operation plan differs from signed budget")
+            runtime_output_files = prepare_runtime_output_files(configuration, self.logdir)
+            if runtime_output_files != self._acl_paths.runtime_output_files:
+                raise PrivilegeSeparationError("runtime output plan changed before ACL application")
             self._acl_transaction = apply_attempt_acls(
                 self._acl_paths, username=self.service_user,
                 deadline_monotonic=self.deadline_monotonic,
@@ -666,7 +684,7 @@ class IsolatedSuricataRuntime:
             return True
         deadline = getattr(self, "deadline_monotonic", None)
         remaining = None if deadline is None else deadline - time.monotonic()
-        wait_timeout = 10.0 if remaining is None else max(0.0, min(10.0, remaining))
+        wait_timeout = 5.0 if remaining is None else max(0.0, min(5.0, remaining))
         try:
             process.terminate()
             if wait_timeout <= 0:
@@ -677,7 +695,7 @@ class IsolatedSuricataRuntime:
             try:
                 process.kill()
                 remaining = None if deadline is None else deadline - time.monotonic()
-                wait_timeout = 10.0 if remaining is None else max(0.0, min(10.0, remaining))
+                wait_timeout = 5.0 if remaining is None else max(0.0, min(5.0, remaining))
                 if wait_timeout <= 0:
                     return process.poll() is not None
                 process.wait(timeout=wait_timeout)
@@ -771,7 +789,10 @@ class IsolatedSuricataRuntime:
             "-S", str(temporary), "-l", str(self.validation_logdir),
         ]
 
-    def _command(self, command: str, *, enforce_activation=True) -> object:
+    def _command(
+        self, command: str, *, enforce_activation=True, timeout_seconds=None,
+        phase_deadline=None,
+    ) -> object:
         if enforce_activation:
             self._check_activation_deadline()
         else:
@@ -786,10 +807,17 @@ class IsolatedSuricataRuntime:
                 activation_deadline if command_deadline is None
                 else min(command_deadline, activation_deadline)
             )
+        if timeout_seconds is None:
+            timeout_seconds = SOCKET_STARTUP_COMMAND_TIMEOUT_SECONDS
+        if type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+            raise IsolatedRuntimeError("invalid Suricata socket command deadline")
+        command_deadline = command_deadline if phase_deadline is None else min(
+            command_deadline, phase_deadline
+        ) if command_deadline is not None else phase_deadline
         try:
             result = _run([
                 self.suricatasc, "-c", command, str(self.socket_path)
-            ], timeout=SOCKET_COMMAND_TIMEOUT_SECONDS,
+            ], timeout=float(timeout_seconds),
                 deadline_monotonic=command_deadline, cwd=self.attempt_root)
         except IsolatedRuntimeError as exc:
             self._record_diagnostic("socket", status="failed", command=command, error=str(exc))
@@ -813,12 +841,20 @@ class IsolatedSuricataRuntime:
             raise IsolatedRuntimeError("Suricata UNIX command failed or returned an incomplete response")
         return output["message"]
 
-    def _rules_loaded(self, exact: int, *, enforce_activation=True) -> bool:
+    def _rules_loaded(
+        self, exact: int, *, enforce_activation=True, timeout_seconds=None,
+        phase_deadline=None,
+    ) -> bool:
         """Require authoritative runtime counts, not merely a rule file on disk."""
-        stats = (
-            self._command("ruleset-stats") if enforce_activation
-            else self._command("ruleset-stats", enforce_activation=False)
-        )
+        command_args = {}
+        if timeout_seconds is not None:
+            command_args["timeout_seconds"] = timeout_seconds
+        if phase_deadline is not None:
+            command_args["phase_deadline"] = phase_deadline
+        if enforce_activation:
+            stats = self._command("ruleset-stats", **command_args)
+        else:
+            stats = self._command("ruleset-stats", enforce_activation=False, **command_args)
         valid_stats = (
             isinstance(stats, list)
             and len(stats) == 1
@@ -901,12 +937,21 @@ class IsolatedSuricataRuntime:
             if self.socket_path.exists():
                 try:
                     verify_attempt_socket_path(self.socket_path, self.attempt_root)
-                    version = self._command("version")
+                    version = self._command(
+                        "version", timeout_seconds=SOCKET_STARTUP_COMMAND_TIMEOUT_SECONDS,
+                        phase_deadline=socket_deadline,
+                    )
                     if "8.0.3" in str(version):
-                        mode = self._command("capture-mode")
+                        mode = self._command(
+                            "capture-mode", timeout_seconds=SOCKET_STARTUP_COMMAND_TIMEOUT_SECONDS,
+                            phase_deadline=socket_deadline,
+                        )
                         if "AF_PACKET" not in str(mode):
                             raise IsolatedRuntimeError("Wrong isolated capture mode")
-                        if not self._rules_loaded(0):
+                        if not self._rules_loaded(
+                            0, timeout_seconds=SOCKET_STARTUP_COMMAND_TIMEOUT_SECONDS,
+                            phase_deadline=socket_deadline,
+                        ):
                             raise IsolatedRuntimeError("Isolated baseline is not an empty ruleset")
                         self._record_diagnostic("startup", status="ready", capture_mode=str(mode))
                         return
@@ -1079,23 +1124,38 @@ class IsolatedSuricataRuntime:
         expected_hash = probe.get("pcap_sha256")
         if not isinstance(expected_hash, str) or sha256_file(path) != expected_hash:
             raise IsolatedRuntimeError("activation budget PCAP hash mismatch")
-        replay_seconds = (
-            self._pcap_packet_count(path) / PROBE_REPLAY_PACKETS_PER_SECOND
-        )
-        baseline_seconds = PROBE_BASELINE_SECONDS if include_baseline else 0.0
+        replay_seconds = calculate_replay_timeout(self._pcap_packet_count(path))
+        baseline_seconds = min(PROBE_BASELINE_SECONDS, self._configured_stats_interval())
         return baseline_seconds + PROBE_OBSERVATION_SECONDS + replay_seconds
 
     def _calibrate_rollback_reserve(self):
         samples = []
+        calibration_deadline = time.monotonic() + CALIBRATION_TOTAL_SECONDS
+        if self.deadline_monotonic is not None:
+            calibration_deadline = min(calibration_deadline, self.deadline_monotonic)
         for _ in range(ROLLBACK_CALIBRATION_SAMPLES):
             self._check_deadline()
             started = time.monotonic()
-            self._command("ruleset-reload-rules", enforce_activation=False)
-            if not self._rules_loaded(0, enforce_activation=False):
+            self._command(
+                "ruleset-reload-rules", enforce_activation=False,
+                timeout_seconds=SOCKET_CALIBRATION_COMMAND_TIMEOUT_SECONDS,
+                phase_deadline=calibration_deadline,
+            )
+            if not self._rules_loaded(
+                0, enforce_activation=False,
+                timeout_seconds=SOCKET_CALIBRATION_COMMAND_TIMEOUT_SECONDS,
+                phase_deadline=calibration_deadline,
+            ):
                 raise IsolatedRuntimeError("empty ruleset reload calibration did not verify")
-            if not self._rules_loaded(0, enforce_activation=False):
+            if not self._rules_loaded(
+                0, enforce_activation=False,
+                timeout_seconds=SOCKET_CALIBRATION_COMMAND_TIMEOUT_SECONDS,
+                phase_deadline=calibration_deadline,
+            ):
                 raise IsolatedRuntimeError("empty ruleset verification calibration did not verify")
             samples.append(max(0.0, time.monotonic() - started))
+            if time.monotonic() > calibration_deadline:
+                raise IsolatedRuntimeError("rollback calibration exceeded its 18-second deadline")
         self.rollback_reload_samples = tuple(samples)
         maximum = max(samples)
         self.rollback_reserve_seconds = max(
@@ -1119,13 +1179,13 @@ class IsolatedSuricataRuntime:
             for index, probe in enumerate(self.probe_plan[start_index:], start=start_index)
         )
 
-    def _ensure_activation_budget(self):
-        if self.require_rollback_calibration:
+    def _ensure_activation_budget(self, *, calibrate=True):
+        if self.require_rollback_calibration and calibrate:
             self._calibrate_rollback_reserve()
-        reserve = self.rollback_reserve_seconds
+        reserve = self.rollback_reserve_seconds if calibrate else ROLLBACK_PHASE_BUDGET_SECONDS
         if type(reserve) not in (int, float) or not math.isfinite(reserve) or reserve <= 0:
-            raise IsolatedRuntimeError("measured rollback reserve is unavailable")
-        reload_allowance = 2 * SOCKET_COMMAND_TIMEOUT_SECONDS
+            raise IsolatedRuntimeError("rollback reserve is unavailable")
+        reload_allowance = 2 * SOCKET_CANDIDATE_COMMAND_TIMEOUT_SECONDS
         required = reload_allowance + self._activation_plan_seconds() + reserve
         available = ACTIVATION_WINDOW_SECONDS
         if self.deadline_monotonic is not None:
@@ -1190,7 +1250,9 @@ class IsolatedSuricataRuntime:
             max_stats_age = stats_interval * 2.0
             result["stats_interval_seconds"] = stats_interval
             result["baseline_max_age_seconds"] = max_stats_age
-            baseline_deadline = time.monotonic() + PROBE_BASELINE_SECONDS
+            baseline_deadline = time.monotonic() + min(
+                PROBE_BASELINE_SECONDS, stats_interval,
+            )
             if self.deadline_monotonic is not None:
                 baseline_deadline = min(baseline_deadline, self.deadline_monotonic)
             activation_deadline = getattr(self, "activation_window_deadline_monotonic", None)
@@ -1297,7 +1359,7 @@ class IsolatedSuricataRuntime:
                 )
             _run([
                 self.tcpreplay, "--intf1=lo", "--pps=150", str(file),
-            ], timeout=180, deadline_monotonic=replay_deadline)
+            ], timeout=calculate_replay_timeout(self._pcap_packet_count(file)), deadline_monotonic=replay_deadline)
             replay_end = datetime.now(timezone.utc)
             result["replay_ended_at"] = replay_end.isoformat()
             observation_deadline = time.monotonic() + PROBE_OBSERVATION_SECONDS
@@ -1451,17 +1513,24 @@ class IsolatedSuricataRuntime:
         if source.is_symlink() or sha256_file(source) != rule_sha256:
             return False
         try:
+            if self.probe_plan or getattr(self, "require_rollback_calibration", False):
+                self._ensure_activation_budget(calibrate=False)
             self._start()
             if self.probe_plan or getattr(self, "require_rollback_calibration", False):
-                self._ensure_activation_budget()
+                self._ensure_activation_budget(calibrate=True)
             self._replace_active_rules(source.read_bytes())
             self._begin_activation_window()
             try:
-                self._command("ruleset-reload-rules")
+                self._command(
+                    "ruleset-reload-rules",
+                    timeout_seconds=SOCKET_CANDIDATE_COMMAND_TIMEOUT_SECONDS,
+                )
             except IsolatedRuntimeError as exc:
                 self._record_diagnostic("reload", status="failed", error=str(exc))
                 raise
-            if not self._rules_loaded(1):
+            if not self._rules_loaded(
+                1, timeout_seconds=SOCKET_CANDIDATE_COMMAND_TIMEOUT_SECONDS,
+            ):
                 raise IsolatedRuntimeError("Exact candidate rule not confirmed loaded")
             self._activated = True
             return True
@@ -1515,11 +1584,17 @@ class IsolatedSuricataRuntime:
         try:
             self._replace_active_rules(self._old_rules)
             try:
-                self._command("ruleset-reload-rules", enforce_activation=False)
+                self._command(
+                    "ruleset-reload-rules", enforce_activation=False,
+                    timeout_seconds=SOCKET_ROLLBACK_COMMAND_TIMEOUT_SECONDS,
+                )
             except IsolatedRuntimeError as exc:
                 self._record_diagnostic("rollback", status="failed", error=str(exc))
                 raise
-            self.rollback_verified = self._rules_loaded(0, enforce_activation=False)
+            self.rollback_verified = self._rules_loaded(
+                0, enforce_activation=False,
+                timeout_seconds=SOCKET_ROLLBACK_COMMAND_TIMEOUT_SECONDS,
+            )
             if not self.rollback_verified:
                 self._record_diagnostic(
                     "rollback", status="failed", error="empty ruleset was not confirmed loaded",
@@ -1632,7 +1707,7 @@ class IsolatedSuricataRuntime:
         shutdown_error = False
         try:
             if self.process is not None and self.process.poll() is None:
-                self._command("shutdown")
+                self._command("shutdown", timeout_seconds=SOCKET_SHUTDOWN_COMMAND_TIMEOUT_SECONDS)
                 wait_timeout = 20.0
                 if self.deadline_monotonic is not None:
                     remaining = self.deadline_monotonic - time.monotonic()

@@ -354,9 +354,9 @@ class RuleLifecycle:
             expires <= approved
             or approved > now + timedelta(minutes=5)
             or expires <= now
-            or expires - approved > timedelta(hours=24)
+            or expires - approved > timedelta(minutes=15)
         ):
-            raise LifecycleError("Authorization expired, invalid or not yet valid")
+            raise LifecycleError("Authorization expired, invalid or exceeds 15-minute maximum")
         if not self._verified(
             authorization, self.owner_verification_key,
             domain=self.owner_domain,

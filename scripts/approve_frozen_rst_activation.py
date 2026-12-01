@@ -6,10 +6,15 @@ import getpass
 import json
 import os
 import secrets
+from datetime import datetime, timezone
 from pathlib import Path
 
 from netids.g5_frozen_candidate import build_frozen_owner_authorization, verify_frozen_candidate
 from netids.lifecycle_ed25519 import public_key_fingerprint
+from netids.g5_runtime_budget import (
+    budget_manifest_sha256, enforce_owner_signing_delay,
+    verify_execution_budget_manifest,
+)
 
 
 PROMPT = "AUTHORIZE FROZEN SID9103005 ISOLATED ACTIVATION ONE TIME AND ROLLBACK"
@@ -38,15 +43,19 @@ def main(argv=None):
     parser.add_argument("--target-vm", required=True)
     parser.add_argument("--interface", required=True)
     parser.add_argument("--approver-identity", required=True)
+    parser.add_argument("--budget-manifest", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args(argv)
     if args.output.exists() or args.output.is_symlink():
         parser.error("authorization exists; never overwrite")
     candidate = json.loads(args.candidate.read_text(encoding="utf-8"))
     replay = json.loads(args.replay_attestation.read_text(encoding="utf-8"))
+    budget = json.loads(args.budget_manifest.read_text(encoding="utf-8"))
     replay_public = args.replay_public.read_bytes()
     owner_public = args.owner_public.read_bytes()
     try:
+        if not verify_execution_budget_manifest(budget):
+            raise ValueError("execution budget manifest does not recalculate exactly")
         verify_frozen_candidate(candidate, candidate.get("baseline_comparison"))
         print(f"Candidate ID: {candidate['candidate_id']}")
         print(f"SID: {candidate['sid']}; rule file SHA256: {candidate['rule_file_sha256']}")
@@ -56,6 +65,8 @@ def main(argv=None):
         print(f"Runtime signer SHA256: {public_key_fingerprint(args.runtime_public.read_bytes())}")
         print(f"Runtime: {args.runtime_id}; target: {args.target_vm}; interface: {args.interface}")
         print("Mandatory rollback: yes; maximum activation window: 300 seconds")
+        print(f"Complete execution budget: {budget.get('complete_execution_budget_seconds')} seconds")
+        print(f"Budget manifest SHA256: {budget_manifest_sha256(budget)}")
         print("No production activation is authorized; candidate remains review-only.")
         if input(f"Type exactly '{PROMPT}' to authorize signing: ").strip() != PROMPT:
             parser.error("owner confirmation was not given")
@@ -67,6 +78,14 @@ def main(argv=None):
             approver_identity=args.approver_identity,
             isolated_root=args.isolated_root, runtime_id=args.runtime_id,
             target_vm=args.target_vm, interface=args.interface, nonce=secrets.token_hex(16),
+            budget_manifest=budget,
+        )
+        approved = datetime.fromisoformat(authorization["approved_at"])
+        expires = datetime.fromisoformat(authorization["expires_at"])
+        enforce_owner_signing_delay(
+            approved_at=approved, observed_at=datetime.now(timezone.utc),
+            expires_at=expires,
+            complete_execution_budget_seconds=budget["complete_execution_budget_seconds"],
         )
         _write_exclusive(args.output, authorization)
     except (OSError, ValueError, json.JSONDecodeError) as exc:

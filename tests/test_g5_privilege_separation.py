@@ -353,7 +353,7 @@ def test_socket_readiness_is_polled_after_identity_pass(monkeypatch, tmp_path):
     calls = []
     monkeypatch.setattr(runtime_module.subprocess, "Popen", lambda *args, **kwargs: process)
     monkeypatch.setattr(runtime_module, "verify_attempt_socket_path", lambda path, root: None)
-    runtime._command = lambda command: calls.append(command) or {
+    runtime._command = lambda command, **_kwargs: calls.append(command) or {
         "version": "Suricata 8.0.3",
         "capture-mode": "AF_PACKET",
         "ruleset-stats": [{"rules_loaded": 0, "rules_failed": 0, "rules_skipped": 0}],
@@ -713,6 +713,31 @@ def test_acl_application_uses_argument_arrays_and_no_audit_path(tmp_path):
     assert any("r--" in token for call in calls for token in call[0])
 
 
+def test_acl_budget_counts_each_inspection_mutation_verification_and_restore(tmp_path):
+    paths = ps.AttemptAccessPaths(
+        attempt_root=tmp_path / "attempt",
+        runtime_dir=tmp_path / "attempt" / "runtime",
+        rules_dir=tmp_path / "attempt" / "rules",
+        active_rules=tmp_path / "attempt" / "rules" / "active.rules",
+        logs_dir=tmp_path / "attempt" / "logs",
+        effective_config=tmp_path / "attempt" / "suricata.yaml",
+        runtime_output_files=(tmp_path / "attempt" / "logs" / "eve.json",),
+    )
+
+    plan = ps.plan_acl_operations(paths, active_rules_replacements=2)
+
+    assert plan["initial_inspections"] == 7
+    assert plan["initial_mutations"] == 7
+    assert plan["runtime_output_verifications"] == 2
+    assert plan["active_rules_replacement_operations"] == 4
+    assert plan["restore_mutations"] == 7
+    assert plan["restore_verifications"] == 7
+    assert plan["total_operations"] == 34
+    assert plan["cleanup_operations"] == 14
+    assert plan["total_seconds"] == 68
+    assert plan["cleanup_seconds"] == 28
+
+
 def test_acl_failure_is_fail_closed(tmp_path):
     paths = ps.AttemptAccessPaths(
         attempt_root=tmp_path / "attempt", runtime_dir=tmp_path / "runtime",
@@ -916,7 +941,7 @@ def test_shutdown_does_not_remove_attempt_files_when_process_survives(tmp_path):
     runtime._terminate_child = lambda: False
     runtime._acl_paths = None
     runtime.deadline_monotonic = None
-    runtime._command = lambda _command: (_ for _ in ()).throw(IsolatedRuntimeError("shutdown unavailable"))
+    runtime._command = lambda _command, **_kwargs: (_ for _ in ()).throw(IsolatedRuntimeError("shutdown unavailable"))
     assert runtime.shutdown() is False
     assert runtime.active_rules.exists()
 

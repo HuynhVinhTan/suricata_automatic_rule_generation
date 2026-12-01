@@ -30,7 +30,10 @@ def test_operator_cli_help_runs_from_documented_script_path():
 
 def test_outer_attempt_deadline_maps_signed_expiry_once_to_monotonic_time():
     started_at = datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc)
-    authorization = {"expires_at": (started_at + timedelta(seconds=90)).isoformat()}
+    authorization = {
+        "approved_at": started_at.isoformat(),
+        "expires_at": (started_at + timedelta(seconds=90)).isoformat(),
+    }
 
     deadline, expires_at, remaining = _deadline_from_authorization(
         authorization, started_at=started_at, started_monotonic=1000.0,
@@ -43,7 +46,10 @@ def test_outer_attempt_deadline_maps_signed_expiry_once_to_monotonic_time():
 
 def test_expired_authorization_cannot_create_a_monotonic_deadline():
     started_at = datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc)
-    authorization = {"expires_at": (started_at - timedelta(seconds=1)).isoformat()}
+    authorization = {
+        "approved_at": started_at.isoformat(),
+        "expires_at": (started_at - timedelta(seconds=1)).isoformat(),
+    }
 
     with pytest.raises(OperationError, match="expired"):
         _deadline_from_authorization(
@@ -53,7 +59,10 @@ def test_expired_authorization_cannot_create_a_monotonic_deadline():
 
 def test_outer_monotonic_deadline_stops_attempt_after_authorization_expires(monkeypatch):
     started_at = datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc)
-    authorization = {"expires_at": (started_at + timedelta(seconds=30)).isoformat()}
+    authorization = {
+        "approved_at": started_at.isoformat(),
+        "expires_at": (started_at + timedelta(seconds=30)).isoformat(),
+    }
     deadline, _, _ = _deadline_from_authorization(
         authorization, started_at=started_at, started_monotonic=500.0,
     )
@@ -63,6 +72,19 @@ def test_outer_monotonic_deadline_stops_attempt_after_authorization_expires(monk
         from scripts.operate_frozen_rst_once import _check_outer_deadline
 
         _check_outer_deadline(deadline)
+
+
+def test_outer_deadline_rejects_authorization_lifetime_over_fifteen_minutes():
+    started_at = datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc)
+    authorization = {
+        "approved_at": started_at.isoformat(),
+        "expires_at": (started_at + timedelta(seconds=901)).isoformat(),
+    }
+
+    with pytest.raises(OperationError, match="900-second"):
+        _deadline_from_authorization(
+            authorization, started_at=started_at, started_monotonic=1000.0,
+        )
 
 
 def test_activation_clock_uses_monotonic_deadline_separate_from_outer_deadline(monkeypatch):
@@ -165,7 +187,8 @@ def test_near_activation_deadline_stops_before_starting_probe_and_preserves_roll
     digest = _one_packet_pcap(pcap)
     runtime = object.__new__(IsolatedSuricataRuntime)
     runtime.deadline_monotonic = None
-    runtime.activation_window_deadline_monotonic = 134.0
+    runtime._configured_stats_interval = lambda: 8.0
+    runtime.activation_window_deadline_monotonic = 127.0
     runtime.rollback_reserve_seconds = 5.0
     runtime.probe_results = []
     runtime._check_deadline = lambda: None
@@ -190,6 +213,7 @@ def test_successful_active_probe_consumes_activation_monotonic_time(monkeypatch,
     digest = _one_packet_pcap(pcap)
     runtime = object.__new__(IsolatedSuricataRuntime)
     runtime.deadline_monotonic = None
+    runtime._configured_stats_interval = lambda: 8.0
     runtime.activation_window_started_monotonic = 100.0
     runtime.activation_window_deadline_monotonic = 400.0
     runtime.activation_window_ended_monotonic = None
@@ -219,6 +243,7 @@ def test_insufficient_measured_rollback_reserve_fails_before_activation(monkeypa
     digest = _one_packet_pcap(pcap)
     runtime = object.__new__(IsolatedSuricataRuntime)
     runtime.deadline_monotonic = 1000.0
+    runtime._configured_stats_interval = lambda: 8.0
     runtime.rollback_reserve_seconds = 290.0
     runtime.rollback_reload_samples = ()
     runtime.require_rollback_calibration = False
@@ -241,6 +266,7 @@ def test_candidate_reload_budget_uses_socket_command_timeout_ceiling(monkeypatch
     digest = _one_packet_pcap(pcap)
     runtime = object.__new__(IsolatedSuricataRuntime)
     runtime.deadline_monotonic = 1000.0
+    runtime._configured_stats_interval = lambda: 8.0
     runtime.rollback_reserve_seconds = 5.0
     runtime.rollback_reload_samples = (0.2, 0.3, 0.4)
     runtime.require_rollback_calibration = False
@@ -258,7 +284,7 @@ def test_candidate_reload_budget_uses_socket_command_timeout_ceiling(monkeypatch
     phase, details = diagnostics[-1]
     assert phase == "activation_budget"
     assert details["candidate_reload_and_verify_allowance_seconds"] == (
-        2 * runtime_module.SOCKET_COMMAND_TIMEOUT_SECONDS
+        2 * runtime_module.SOCKET_CANDIDATE_COMMAND_TIMEOUT_SECONDS
     )
     assert details["candidate_reload_budget_source"] == "two_socket_command_timeout_ceilings"
 
@@ -271,7 +297,7 @@ def test_rollback_reserve_uses_native_reload_and_two_verification_samples(monkey
     runtime._rules_loaded = lambda exact, **kwargs: exact == 0
     diagnostics = []
     runtime._record_diagnostic = lambda phase, **details: diagnostics.append((phase, details))
-    samples = iter((1.0, 1.1, 2.0, 2.2, 3.0, 3.3))
+    samples = iter((0.0, 1.0, 1.1, 1.2, 2.0, 2.2, 2.3, 3.0, 3.3, 3.4))
     monkeypatch.setattr(runtime_module.time, "monotonic", lambda: next(samples))
 
     runtime._calibrate_rollback_reserve()

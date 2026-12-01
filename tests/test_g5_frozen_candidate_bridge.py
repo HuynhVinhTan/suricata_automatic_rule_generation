@@ -17,6 +17,7 @@ from netids.g5_frozen_candidate import (
     verify_frozen_owner_authorization,
     verify_frozen_replay_attestation,
     verify_frozen_runtime_result,
+    _digest,
 )
 from netids.lifecycle_ed25519 import generate_encrypted_keypair, private_key_matches_public, public_key_fingerprint, sign_record
 from netids.latency import LatencyTrace
@@ -557,6 +558,30 @@ def test_frozen_bridge_owner_contract_reaches_real_lifecycle(tmp_path, monkeypat
     assert verify_frozen_owner_authorization(
         candidate, replay, owner, replay_public, owner_public, runtime_public,
         now=datetime.now(timezone.utc) + timedelta(hours=1),
+    ) is False
+    budget = {
+        "candidate_id": candidate["candidate_id"],
+        "replay_attestation_sha256": _digest(replay),
+        "attempt_id": "attempt-budget-test",
+        "complete_execution_budget_seconds": 810.0,
+    }
+    bound = build_frozen_owner_authorization(
+        candidate, replay, replay_public_pem=replay_public,
+        owner_private_pem=owner_private, owner_private_password=b"owner-password",
+        owner_public_pem=owner_public, runtime_public_pem=runtime_public,
+        approver_identity="owner", isolated_root=str((tmp_path / "isolated-lab").resolve()),
+        runtime_id="suricata-vm1:isolated-lifecycle-9103005:lo",
+        target_vm="suricata-vm1", interface="lo", nonce="2" * 32,
+        budget_manifest=budget,
+    )
+    assert verify_frozen_owner_authorization(
+        candidate, replay, bound, replay_public, owner_public, runtime_public,
+        budget_manifest=budget, require_budget_binding=True,
+    ) is True
+    changed_budget = dict(budget, complete_execution_budget_seconds=811.0)
+    assert verify_frozen_owner_authorization(
+        candidate, replay, bound, replay_public, owner_public, runtime_public,
+        budget_manifest=changed_budget, require_budget_binding=True,
     ) is False
     lifecycle = RuleLifecycle(
         tmp_path / "audit.jsonl", isolated_root=tmp_path / "isolated-lab",

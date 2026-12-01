@@ -21,9 +21,27 @@ from netids.isolated_suricata_runtime import (
 )
 from netids.privilege_separation import PrivilegeSeparationError
 from netids.latency import LatencyTrace
+from netids.g5_runtime_budget import build_execution_budget_manifest
 from scripts.operate_isolated_once import (
     OperationError, _require_candidate_baseline, production_snapshot,
 )
+
+
+def _test_budget(attempt_id):
+    probes = [
+        {"case": "N1", "label": "NORMAL", "packet_count": 224, "pcap_sha256": "1" * 64},
+        {"case": "A1", "label": "ATTACK", "packet_count": 48, "pcap_sha256": "2" * 64},
+        {"case": "N2", "label": "NORMAL", "packet_count": 225, "pcap_sha256": "3" * 64},
+        {"case": "A2", "label": "ATTACK", "packet_count": 48, "pcap_sha256": "4" * 64},
+        {"case": "N3", "label": "NORMAL", "packet_count": 228, "pcap_sha256": "5" * 64},
+        {"case": "A3", "label": "ATTACK", "packet_count": 48, "pcap_sha256": "6" * 64},
+    ]
+    return build_execution_budget_manifest(
+        probes, stats_interval_seconds=8,
+        acl_operation_plan={"total_operations": 10, "cleanup_operations": 4},
+        candidate_id="candidate-test", replay_attestation_sha256="a" * 64,
+        attempt_id=attempt_id, isolated_config_sha256="b" * 64,
+    )
 from scripts import operate_frozen_rst_once
 from netids.lifecycle_ed25519 import generate_encrypted_keypair
 
@@ -59,16 +77,16 @@ def test_production_snapshot_cannot_be_redirected_to_fake_config(monkeypatch, tm
 def test_loaded_rules_gate_rejects_failed_or_unexpected_counts():
     runtime = object.__new__(IsolatedSuricataRuntime)
     runtime._record_diagnostic = lambda *args, **kwargs: None
-    runtime._command = lambda command: [
+    runtime._command = lambda command, **_kwargs: [
         {"id": 0, "rules_loaded": 1, "rules_failed": 0, "rules_skipped": 0}
     ]
     assert runtime._rules_loaded(1) is True
     assert runtime._rules_loaded(0) is False
-    runtime._command = lambda command: [
+    runtime._command = lambda command, **_kwargs: [
         {"id": 0, "rules_loaded": 1, "rules_failed": 1, "rules_skipped": 0}
     ]
     assert runtime._rules_loaded(1) is False
-    runtime._command = lambda command: "success"
+    runtime._command = lambda command, **_kwargs: "success"
     assert runtime._rules_loaded(1) is False
 
 
@@ -659,12 +677,14 @@ def test_failed_frozen_attempt_records_failure_cleanup_rollback_and_production_s
         {"case": "A1", "label": "ATTACK", "scenario": "attack", "pcap_sha256": "a" * 64},
         {"case": "N1", "label": "NORMAL", "scenario": "normal", "pcap_sha256": "b" * 64},
     ]}
+    owner_approved_at = datetime.now(timezone.utc)
     owner = {
         "runtime_id": operate_frozen_rst_once.RUNTIME_ID,
         "target_vm": operate_frozen_rst_once.VM1_HOST,
         "interface": "lo",
         "isolated_root": str((tmp_path / "isolated").resolve()),
-        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+        "approved_at": owner_approved_at.isoformat(),
+        "expires_at": (owner_approved_at + timedelta(minutes=15)).isoformat(),
     }
     values = iter((candidate, replay, owner))
     audit_path = tmp_path / "isolated" / "audit" / "owner-once.jsonl"
@@ -756,6 +776,7 @@ def test_failed_frozen_attempt_records_failure_cleanup_rollback_and_production_s
             attempt_id="attempt-02",
             probe_specs=[], audit_path=audit_path, failure_path=failure_path,
             runtime_private_pem=b"private", runtime_private_password=b"password",
+            budget_manifest=_test_budget("attempt-02"),
         )
 
     report = json.loads(failure_path.read_text(encoding="utf-8"))
@@ -1109,12 +1130,14 @@ def test_frozen_runtime_keypair_is_checked_before_lifecycle_side_effects(monkeyp
         "rule_file_sha256": "b" * 64,
     }
     replay = {"probe_plan": []}
+    owner_approved_at = datetime.now(timezone.utc)
     owner = {
         "runtime_id": operate_frozen_rst_once.RUNTIME_ID,
         "target_vm": operate_frozen_rst_once.VM1_HOST,
         "interface": "lo",
         "isolated_root": str((tmp_path / "isolated").resolve()),
-        "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat(),
+        "approved_at": owner_approved_at.isoformat(),
+        "expires_at": (owner_approved_at + timedelta(minutes=15)).isoformat(),
     }
     values = iter((candidate, replay, owner))
     lifecycle_created = []
@@ -1159,6 +1182,7 @@ def test_frozen_runtime_keypair_is_checked_before_lifecycle_side_effects(monkeyp
             failure_path=tmp_path / "isolated" / "attempts" / "attempt-keypair" / "failure.json",
             runtime_private_pem=b"wrong-private-key",
             runtime_private_password=b"wrong-password",
+            budget_manifest=_test_budget("attempt-keypair"),
         )
     assert lifecycle_created == []
     assert runtime_created == []
@@ -1175,6 +1199,8 @@ def test_frozen_cli_forwards_exact_runtime_public_key_path(monkeypatch, tmp_path
     runtime_public_file.parent.mkdir()
     runtime_public_file.write_bytes(b"runtime-public")
     runtime_private_file.write_bytes(b"test-private-placeholder")
+    budget_file = tmp_path / "budget.json"
+    budget_file.write_text(json.dumps({"attempt_id": "attempt-cli", "activation_window_seconds": 200, "complete_execution_budget_seconds": 300}), encoding="utf-8")
     evidence_file = tmp_path / "isolated" / "attempts" / "attempt-cli" / "evidence.json"
     failure_file = tmp_path / "isolated" / "attempts" / "attempt-cli" / "failure.json"
     captured = {}
@@ -1200,6 +1226,7 @@ def test_frozen_cli_forwards_exact_runtime_public_key_path(monkeypatch, tmp_path
         "--attempt-id", "attempt-cli",
         "--audit-path", str(tmp_path / "isolated" / "audit" / "owner-once.jsonl"),
         "--runtime-private", str(runtime_private_file),
+        "--budget-manifest", str(budget_file),
         "--evidence-output", str(evidence_file),
         "--failure-output", str(failure_file),
         "--probe", "ATTACK=/unused/attack.pcap",

@@ -43,6 +43,7 @@ SERVICE_USER = "suricata-g5"
 SERVICE_GROUP = "suricata-g5"
 SERVICE_UID = 999
 SERVICE_GID = 982
+ACL_SUBPROCESS_TIMEOUT_SECONDS = 2.0
 
 
 class PrivilegeSeparationError(RuntimeError):
@@ -202,7 +203,7 @@ def _run_setfacl(
     argv: list[str], *, runner=subprocess.run, error_prefix="ACL application failed",
     deadline_monotonic=None,
 ) -> None:
-    timeout = 30.0
+    timeout = ACL_SUBPROCESS_TIMEOUT_SECONDS
     if deadline_monotonic is not None:
         remaining = deadline_monotonic - time.monotonic()
         if remaining <= 0:
@@ -256,6 +257,38 @@ def _access_specs(paths: AttemptAccessPaths, username: str) -> tuple[tuple[str, 
     return tuple(deduplicated)
 
 
+def plan_acl_operations(
+    paths: AttemptAccessPaths, *, active_rules_replacements: int = 2,
+) -> dict:
+    """Count the success-path ACL subprocess calls without mutating ACLs."""
+    if type(active_rules_replacements) is not int or active_rules_replacements < 0:
+        raise PrivilegeSeparationError("active rules ACL replacement count is invalid")
+    access_count = len(_access_specs(paths, SERVICE_USER))
+    output_count = len(paths.runtime_output_files)
+    replacement_operations = 2 * active_rules_replacements
+    cleanup_operations = 2 * access_count
+    total_operations = (
+        2 * access_count + 2 * output_count
+        + replacement_operations + cleanup_operations
+    )
+    return {
+        "acl_target_count": access_count,
+        "runtime_output_count": output_count,
+        "active_rules_replacements": active_rules_replacements,
+        "initial_inspections": access_count,
+        "initial_mutations": access_count,
+        "runtime_output_verifications": 2 * output_count,
+        "active_rules_replacement_operations": replacement_operations,
+        "restore_mutations": access_count,
+        "restore_verifications": access_count,
+        "cleanup_operations": cleanup_operations,
+        "total_operations": total_operations,
+        "operation_timeout_seconds": ACL_SUBPROCESS_TIMEOUT_SECONDS,
+        "cleanup_seconds": cleanup_operations * ACL_SUBPROCESS_TIMEOUT_SECONDS,
+        "total_seconds": total_operations * ACL_SUBPROCESS_TIMEOUT_SECONDS,
+    }
+
+
 _PROTECTED_ROOTS = tuple(
     Path(path) for path in (
         "/etc/suricata", "/var/lib/suricata", "/var/log/suricata",
@@ -290,7 +323,7 @@ def _validate_acl_targets(paths: AttemptAccessPaths, username: str) -> None:
 def _existing_acl_entry(
     path: Path, selector: str, *, runner=subprocess.run, deadline_monotonic=None,
 ) -> str | None:
-    timeout = 30.0
+    timeout = ACL_SUBPROCESS_TIMEOUT_SECONDS
     if deadline_monotonic is not None:
         remaining = deadline_monotonic - time.monotonic()
         if remaining <= 0:
