@@ -102,6 +102,9 @@ def main(argv=None):
             approved_at=approved, observed_at=datetime.now(timezone.utc),
             expires_at=expires,
             complete_execution_budget_seconds=budget["complete_execution_budget_seconds"],
+            signing_to_execution_reserve_seconds=budget.get(
+                "authorization_requirements", {},
+            ).get("signing_to_execution_reserve_seconds", 60.0),
         )
         _write_exclusive(args.output, authorization)
     except (OSError, ValueError, json.JSONDecodeError) as exc:

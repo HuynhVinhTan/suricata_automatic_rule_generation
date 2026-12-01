@@ -1496,6 +1496,8 @@ def test_frozen_cli_forwards_exact_runtime_public_key_path(monkeypatch, tmp_path
     runtime_private_file.write_bytes(b"test-private-placeholder")
     budget_file = tmp_path / "budget.json"
     budget_file.write_text(json.dumps({"attempt_id": "attempt-cli", "activation_window_seconds": 200, "complete_execution_budget_seconds": 300}), encoding="utf-8")
+    owner_file = tmp_path / "owner.json"
+    owner_file.write_text(json.dumps({"expires_at": "2026-12-02T00:00:00+00:00"}), encoding="utf-8")
     evidence_file = tmp_path / "isolated" / "attempts" / "attempt-cli" / "evidence.json"
     failure_file = tmp_path / "isolated" / "attempts" / "attempt-cli" / "failure.json"
     captured = {}
@@ -1510,7 +1512,7 @@ def test_frozen_cli_forwards_exact_runtime_public_key_path(monkeypatch, tmp_path
     assert operate_frozen_rst_once.main([
         "--candidate", str(tmp_path / "candidate.json"),
         "--replay", str(tmp_path / "replay.json"),
-        "--owner-authorization", str(tmp_path / "owner.json"),
+        "--owner-authorization", str(owner_file),
         "--replay-public", str(tmp_path / "replay.pub.pem"),
         "--owner-public", str(tmp_path / "owner.pub.pem"),
         "--runtime-public", str(runtime_public_file),
@@ -1524,6 +1526,8 @@ def test_frozen_cli_forwards_exact_runtime_public_key_path(monkeypatch, tmp_path
         "--budget-manifest", str(budget_file),
         "--evidence-output", str(evidence_file),
         "--failure-output", str(failure_file),
+        "--preflight-failure-output", str(tmp_path / "preflight-failure.json"),
         "--probe", "ATTACK=/unused/attack.pcap",
     ]) == 0
     assert captured["runtime_public_file"] == runtime_public_file
+    assert captured["runtime_prompt_completed_at"].tzinfo is not None

@@ -6,7 +6,7 @@ import hashlib
 import json
 import math
 import re
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Iterable, Mapping
 
@@ -20,11 +20,14 @@ OBSERVATION_SECONDS = 15.0
 MAX_BASELINE_WAIT_SECONDS = 15.0
 ACL_SUBPROCESS_TIMEOUT_SECONDS = 2.0
 SAFETY_MARGIN_SECONDS = 120.0
+SIGNING_TO_EXECUTION_RESERVE_SECONDS = 10.0
+LEGACY_SIGNING_TO_EXECUTION_RESERVE_SECONDS = 60.0
 SYNTAX_VALIDATION_SECONDS = 60.0
 SHUTDOWN_PHASE_SECONDS = 35.0
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _BUDGET_V2 = "g5_frozen_execution_budget_v2"
 _BUDGET_V3 = "g5_frozen_execution_budget_v3"
+_BUDGET_V4 = "g5_frozen_execution_budget_v4"
 
 EXPECTED_PROBES = (
     ("N1", "NORMAL"), ("A1", "ATTACK"),
@@ -82,10 +85,12 @@ def _remaining_at(
 def enforce_owner_signing_delay(
     *, approved_at: datetime, observed_at: datetime, expires_at: datetime,
     complete_execution_budget_seconds: float,
+    signing_to_execution_reserve_seconds: float = LEGACY_SIGNING_TO_EXECUTION_RESERVE_SECONDS,
 ) -> float:
     required = max(
         MIN_REMAINING_AFTER_OWNER_SIGN_SECONDS,
-        float(complete_execution_budget_seconds) + SAFETY_MARGIN_SECONDS + 60.0,
+        float(complete_execution_budget_seconds) + SAFETY_MARGIN_SECONDS
+        + float(signing_to_execution_reserve_seconds),
     )
     remaining = _remaining_at(approved_at, observed_at, expires_at, "post-sign observation")
     if remaining < required:
@@ -105,6 +110,25 @@ def enforce_runtime_prompt_delay(
     if remaining < required:
         raise BudgetError("insufficient time remaining after runtime key prompt")
     return remaining
+
+
+def latest_runtime_prompt_completion(
+    *, approved_at: datetime, expires_at: datetime,
+    complete_execution_budget_seconds: float,
+) -> datetime:
+    """Return the last prompt completion time preserving the signed full budget."""
+    if approved_at.tzinfo is None or expires_at.tzinfo is None:
+        raise BudgetError("authorization timestamps must include a timezone")
+    lifetime = (expires_at - approved_at).total_seconds()
+    required = max(
+        MIN_REMAINING_AFTER_RUNTIME_PROMPT_SECONDS,
+        float(complete_execution_budget_seconds) + SAFETY_MARGIN_SECONDS,
+    )
+    if not math.isfinite(lifetime) or not math.isfinite(required) or required <= 0:
+        raise BudgetError("runtime prompt budget is invalid")
+    if lifetime < required:
+        raise BudgetError("authorization lifetime cannot preserve the runtime prompt budget")
+    return expires_at.astimezone(timezone.utc) - timedelta(seconds=required)
 
 
 def _normalize_dependency_inventory(inventory) -> list[dict[str, str]]:
@@ -164,6 +188,7 @@ def build_execution_budget_manifest(
     attempt_id: str | None = None,
     isolated_config_sha256: str | None = None,
     dependency_inventory=None,
+    _signing_to_execution_reserve_seconds: float | None = None,
 ) -> dict:
     if not isinstance(candidate_id, str) or not _SHA256.fullmatch(candidate_id):
         raise BudgetError("candidate ID must be a valid SHA256 identity")
@@ -295,8 +320,22 @@ def build_execution_budget_manifest(
         value for name, value in phase_seconds.items() if name != "safety_margin"
     )
     outer_required_seconds = complete_seconds + SAFETY_MARGIN_SECONDS
+    reserve_seconds = (
+        LEGACY_SIGNING_TO_EXECUTION_RESERVE_SECONDS
+        if dependency_inventory is None
+        else SIGNING_TO_EXECUTION_RESERVE_SECONDS
+    )
+    if _signing_to_execution_reserve_seconds is not None:
+        reserve_seconds = float(_signing_to_execution_reserve_seconds)
+    if not math.isfinite(reserve_seconds) or reserve_seconds not in (
+        SIGNING_TO_EXECUTION_RESERVE_SECONDS,
+        LEGACY_SIGNING_TO_EXECUTION_RESERVE_SECONDS,
+    ):
+        raise BudgetError("signing-to-execution reserve is invalid")
+    if dependency_inventory is None and reserve_seconds != LEGACY_SIGNING_TO_EXECUTION_RESERVE_SECONDS:
+        raise BudgetError("reduced signing reserve requires a dependency-bound manifest")
     owner_threshold = max(
-        MIN_REMAINING_AFTER_OWNER_SIGN_SECONDS, outer_required_seconds + 60.0,
+        MIN_REMAINING_AFTER_OWNER_SIGN_SECONDS, outer_required_seconds + reserve_seconds,
     )
     runtime_threshold = max(
         MIN_REMAINING_AFTER_RUNTIME_PROMPT_SECONDS, outer_required_seconds,
@@ -310,7 +349,11 @@ def build_execution_budget_manifest(
         else _normalize_dependency_inventory(dependency_inventory)
     )
     manifest = {
-        "schema_version": _BUDGET_V2 if normalized_dependencies is None else _BUDGET_V3,
+        "schema_version": (
+            _BUDGET_V2 if normalized_dependencies is None
+            else _BUDGET_V3 if reserve_seconds == LEGACY_SIGNING_TO_EXECUTION_RESERVE_SECONDS
+            else _BUDGET_V4
+        ),
         "candidate_id": candidate_id,
         "replay_attestation_sha256": replay_attestation_sha256,
         "attempt_id": attempt_id,
@@ -332,7 +375,7 @@ def build_execution_budget_manifest(
             "authorization_ttl_seconds": MAX_OWNER_AUTHORIZATION_SECONDS,
             "after_owner_signing_seconds": owner_threshold,
             "after_runtime_key_prompt_seconds": runtime_threshold,
-            "signing_to_execution_reserve_seconds": 60.0,
+            "signing_to_execution_reserve_seconds": reserve_seconds,
             "final_safety_margin_seconds": SAFETY_MARGIN_SECONDS,
         },
     }
@@ -349,13 +392,13 @@ def verify_execution_budget_manifest(
     if not isinstance(manifest, Mapping):
         return False
     schema = manifest.get("schema_version")
-    if schema not in (_BUDGET_V2, _BUDGET_V3):
+    if schema not in (_BUDGET_V2, _BUDGET_V3, _BUDGET_V4):
         return False
-    if require_dependency_binding and schema != _BUDGET_V3:
+    if require_dependency_binding and schema not in (_BUDGET_V3, _BUDGET_V4):
         return False
     try:
-        inventory = manifest.get("dependency_inventory") if schema == _BUDGET_V3 else None
-        if schema == _BUDGET_V3:
+        inventory = manifest.get("dependency_inventory") if schema in (_BUDGET_V3, _BUDGET_V4) else None
+        if schema in (_BUDGET_V3, _BUDGET_V4):
             inventory = _normalize_dependency_inventory(inventory)
         if expected_dependency_inventory is not None:
             expected = _normalize_dependency_inventory(expected_dependency_inventory)
@@ -370,6 +413,11 @@ def verify_execution_budget_manifest(
             attempt_id=manifest.get("attempt_id"),
             isolated_config_sha256=manifest.get("isolated_config_sha256"),
             dependency_inventory=inventory,
+            _signing_to_execution_reserve_seconds=(
+                LEGACY_SIGNING_TO_EXECUTION_RESERVE_SECONDS
+                if schema in (_BUDGET_V2, _BUDGET_V3)
+                else SIGNING_TO_EXECUTION_RESERVE_SECONDS
+            ),
         )
         return canonical_budget_manifest_bytes(rebuilt) == canonical_budget_manifest_bytes(manifest)
     except (BudgetError, KeyError, TypeError, ValueError):

@@ -32,6 +32,7 @@ from netids.g5_frozen_candidate import (
 from netids.isolated_suricata_runtime import (
     IsolatedSuricataRuntime, VM1_HOST, is_verified_vm1_host,
     plan_effective_runtime_configuration, validate_attempt_namespace,
+    _redact_diagnostic,
 )
 from netids.lifecycle_ed25519 import private_key_matches_public, sha256_file, sign_record
 from netids.g5_runtime_budget import (
@@ -55,6 +56,48 @@ def _write_exclusive(path, value):
     with os.fdopen(fd, "w", encoding="utf-8") as stream:
         json.dump(value, stream, indent=2, sort_keys=True)
         stream.write("\n")
+
+
+def _preflight_failure_record(*, phase, exc, authorization=None, now=None):
+    now = now or datetime.now(timezone.utc)
+    remaining = None
+    try:
+        expires = datetime.fromisoformat(
+            str(authorization["expires_at"]).replace("Z", "+00:00")
+        )
+        if expires.tzinfo is not None:
+            remaining = max(0.0, (expires.astimezone(timezone.utc) - now.astimezone(timezone.utc)).total_seconds())
+    except (KeyError, TypeError, ValueError, AttributeError):
+        pass
+    return {
+        "schema_version": "g5_frozen_preflight_failure_v1",
+        "created_at": now.astimezone(timezone.utc).isoformat(),
+        "failure_phase": str(phase),
+        "exception_type": type(exc).__name__,
+        "exception_message": _redact_diagnostic(str(exc)),
+        "remaining_authorization_seconds": remaining,
+        "attempt_created": False,
+        "suricata_started": False,
+        "outcome": "PREFLIGHT_REJECTED",
+    }
+
+
+def _write_preflight_failure(path, *, isolated_root, phase, exc, authorization=None):
+    path = Path(path).resolve()
+    root = Path(isolated_root).resolve()
+    if path.is_relative_to(root):
+        raise OperationError("preflight failure output must remain outside the attempt root")
+    _write_exclusive(path, _preflight_failure_record(
+        phase=phase, exc=exc, authorization=authorization,
+    ))
+
+
+_PREFLIGHT_FAILURE_PHASES = {
+    "operator_validation", "candidate_validation", "replay_attestation",
+    "authorization_verification", "runtime_prompt_deadline", "scope_verification",
+    "stage_a_admission", "production_snapshot", "runtime_keypair_verification",
+    "runtime_private_key_loading",
+}
 
 
 def _probe_paths(specs, probe_plan):
@@ -192,14 +235,16 @@ def _check_outer_deadline(deadline_monotonic):
         raise OperationError("signed authorization expired during the complete attempt")
 
 
-def execute_frozen_once(
+def _execute_frozen_once_impl(
     *, candidate_file, replay_file, owner_file, replay_public_file, owner_public_file,
     runtime_public_file,
     production_yaml, production_rules, isolated_yaml, isolated_root,
     attempt_id, probe_specs, audit_path, failure_path,
     runtime_private_pem, runtime_private_password,
-    budget_manifest=None,
+    budget_manifest=None, runtime_prompt_completed_at=None, _phase_callback=None,
 ):
+    mark_phase = _phase_callback or (lambda _phase, _authorization=None: None)
+    mark_phase("operator_validation")
     attempt_started_at = datetime.now(timezone.utc)
     started_monotonic = time.monotonic()
     if not is_verified_vm1_host():
@@ -217,6 +262,7 @@ def execute_frozen_once(
     candidate = _read_json(candidate_file)
     replay = _read_json(replay_file)
     owner = _read_json(owner_file)
+    mark_phase("candidate_validation", owner)
     trace_run_id = candidate.get("run_id") if isinstance(candidate.get("run_id"), str) else f"invalid-g5-{SID}"
     latency = LatencyTrace(
         run_id=trace_run_id,
@@ -245,9 +291,11 @@ def execute_frozen_once(
             verify_frozen_candidate(candidate, candidate.get("baseline_comparison"))
     except FrozenCandidateError as exc:
         raise OperationError(str(exc)) from exc
+    mark_phase("replay_attestation", owner)
     with latency.stage("replay_attestation", component="human"):
         if not verify_frozen_replay_attestation(candidate, replay, replay_public):
             raise OperationError("untrusted or mismatched frozen replay attestation")
+    mark_phase("authorization_verification", owner)
     with latency.stage("owner_authorization_verification", component="human"):
         if not verify_frozen_owner_authorization(
             candidate, replay, owner, replay_public, owner_public, runtime_public,
@@ -262,16 +310,18 @@ def execute_frozen_once(
             owner, started_at=attempt_started_at, started_monotonic=started_monotonic,
         )
     )
+    mark_phase("runtime_prompt_deadline", owner)
     _check_outer_deadline(deadline)
     try:
         enforce_runtime_prompt_delay(
             approved_at=datetime.fromisoformat(owner["approved_at"]),
-            prompt_completed_at=datetime.now(timezone.utc),
+            prompt_completed_at=runtime_prompt_completed_at or datetime.now(timezone.utc),
             expires_at=datetime.fromisoformat(owner["expires_at"]),
             complete_execution_budget_seconds=budget_manifest["complete_execution_budget_seconds"],
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise OperationError(str(exc)) from exc
+    mark_phase("scope_verification", owner)
     if (
         owner.get("runtime_id") != RUNTIME_ID
         or owner.get("target_vm") != VM1_HOST
@@ -282,19 +332,23 @@ def execute_frozen_once(
     if Path(audit_path).resolve() != Path(isolated_root).resolve() / "audit" / "owner-once.jsonl":
         raise OperationError("audit path must be the candidate-specific persistent one-shot ledger")
     _check_outer_deadline(deadline)
+    mark_phase("stage_a_admission", owner)
     admitted_plan = _plan_frozen_runtime_admission(
         candidate=candidate, replay=replay, budget_manifest=budget_manifest,
         probe_specs=probe_specs, isolated_yaml=isolated_yaml,
         isolated_root=isolated_root, attempt_id=attempt_id,
     )
     probe_plan = admitted_plan["probe_plan"]
+    mark_phase("production_snapshot", owner)
     with latency.stage("production_safety_snapshot_before", component="runtime"):
         before = production_snapshot(production_yaml, production_rules, forbidden_sid=SID)
     _check_outer_deadline(deadline)
     _require_candidate_baseline(candidate, before)
+    mark_phase("runtime_keypair_verification", owner)
     with latency.stage("probe_hash_verification", component="runtime"):
         _require_runtime_keypair(runtime_private_pem, runtime_private_password, runtime_public)
     _check_outer_deadline(deadline)
+    mark_phase("runtime_execution", owner)
     lifecycle = None
     runtime = None
     after = None
@@ -305,6 +359,7 @@ def execute_frozen_once(
     signed = None
     try:
         _check_outer_deadline(deadline)
+        mark_phase("runtime_construction", owner)
         runtime = IsolatedSuricataRuntime(
             config=isolated_yaml,
             attack_pcap=next(probe["path"] for probe in probe_plan if probe["label"] == "ATTACK"),
@@ -319,7 +374,9 @@ def execute_frozen_once(
             candidate_sid=SID, candidate_rule_sha256=candidate["rule_sha256"],
             root=isolated_root, attempt_id=attempt_id, latency_trace=latency,
         )
+        mark_phase("runtime_prepare_attempt", owner)
         runtime.prepare_attempt()
+        mark_phase("attempt_namespace_prepared", owner)
         lifecycle = RuleLifecycle(
             audit_path, isolated_root=isolated_root,
             replay_verification_key=replay_public, owner_verification_key=owner_public,
@@ -327,18 +384,22 @@ def execute_frozen_once(
             owner_domain=FROZEN_OWNER_DOMAIN,
         )
         proposed = lifecycle.create_candidate(candidate)
+        mark_phase("lifecycle_candidate_created", owner)
         lifecycle.transition(proposed, "VALIDATING")
         lifecycle.record_validation(proposed, replay)
         lifecycle.transition(proposed, "AWAITING_APPROVAL")
         lifecycle.approve(proposed, owner)
+        mark_phase("lifecycle_approval_recorded", owner)
         staged = lifecycle.stage(proposed, Path(isolated_root) / "rules", activate=True, runtime=runtime)
         _check_outer_deadline(deadline)
         if staged.get("status") != "active_in_isolated_lab":
             raise OperationError("candidate did not reach verified active isolated state")
+        mark_phase("isolated_activation_verified", owner)
         lifecycle.rollback(proposed, runtime=runtime)
         _check_outer_deadline(deadline)
         if proposed.get("state") != "ROLLED_BACK":
             raise OperationError("mandatory rollback was not verified")
+        mark_phase("mandatory_rollback_verified", owner)
         if (
             runtime.activation_window_started_monotonic is None
             or runtime.activation_window_ended_monotonic is None
@@ -391,6 +452,7 @@ def execute_frozen_once(
         signed = sign_record(result, runtime_private_pem, runtime_private_password, domain=FROZEN_RUNTIME_DOMAIN)
         _check_outer_deadline(deadline)
         verify_frozen_runtime_result(candidate, replay, signed, runtime_public)
+        mark_phase("runtime_evidence_signed", owner)
     except Exception as exc:
         operation_error = exc
     finally:
@@ -501,13 +563,52 @@ def execute_frozen_once(
     return signed
 
 
+def execute_frozen_once(
+    *, candidate_file, replay_file, owner_file, replay_public_file, owner_public_file,
+    runtime_public_file, production_yaml, production_rules, isolated_yaml, isolated_root,
+    attempt_id, probe_specs, audit_path, failure_path, runtime_private_pem,
+    runtime_private_password, budget_manifest=None, preflight_failure_path=None,
+    runtime_prompt_completed_at=None,
+):
+    state = {"phase": "operator_validation", "authorization": None}
+
+    def mark_phase(phase, authorization=None):
+        state["phase"] = phase
+        if authorization is not None:
+            state["authorization"] = authorization
+        print(f"EXECUTION_PHASE={phase}", flush=True)
+
+    try:
+        return _execute_frozen_once_impl(
+            candidate_file=candidate_file, replay_file=replay_file,
+            owner_file=owner_file, replay_public_file=replay_public_file,
+            owner_public_file=owner_public_file, runtime_public_file=runtime_public_file,
+            production_yaml=production_yaml, production_rules=production_rules,
+            isolated_yaml=isolated_yaml, isolated_root=isolated_root,
+            attempt_id=attempt_id, probe_specs=probe_specs, audit_path=audit_path,
+            failure_path=failure_path, runtime_private_pem=runtime_private_pem,
+            runtime_private_password=runtime_private_password,
+            budget_manifest=budget_manifest,
+            runtime_prompt_completed_at=runtime_prompt_completed_at,
+            _phase_callback=mark_phase,
+        )
+    except Exception as exc:
+        if preflight_failure_path is not None and state["phase"] in _PREFLIGHT_FAILURE_PHASES:
+            _write_preflight_failure(
+                preflight_failure_path, isolated_root=isolated_root,
+                phase=state["phase"], exc=exc, authorization=state["authorization"],
+            )
+        print(f"FINAL_EXECUTION_PHASE={state['phase']}", flush=True)
+        raise
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     paths = (
         "candidate", "replay", "owner-authorization", "replay-public", "owner-public", "runtime-public",
         "production-yaml", "production-rules", "isolated-yaml", "isolated-root",
         "audit-path", "runtime-private",
-        "evidence-output", "failure-output",
+        "evidence-output", "failure-output", "preflight-failure-output",
         "budget-manifest",
     )
     for name in paths:
@@ -515,36 +616,82 @@ def main(argv=None):
     parser.add_argument("--attempt-id", required=True)
     parser.add_argument("--probe", action="append", required=True, help="six CASE=ABSOLUTE_PATH entries from the signed cohort")
     args = parser.parse_args(argv)
+    phase = "operator_validation"
+    owner_preview = None
     try:
+        preflight_path = args.preflight_failure_output.resolve()
+        if preflight_path.is_relative_to(args.isolated_root.resolve()):
+            raise OperationError("preflight failure output must be outside the isolated runtime root")
+        if preflight_path.exists() or preflight_path.is_symlink():
+            raise OperationError("preflight failure output exists; refusing overwrite")
+        phase = "budget_manifest_validation"
         budget_manifest = json.loads(args.budget_manifest.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        parser.error(f"invalid budget manifest: {exc}")
-    if args.evidence_output.exists() or args.failure_output.exists():
-        parser.error("evidence/failure output exists; never overwrite")
-    try:
+        owner_preview = _read_json(args.owner_authorization)
+        phase = "output_path_validation"
+        if args.evidence_output.exists() or args.failure_output.exists():
+            raise OperationError("evidence/failure output exists; never overwrite")
+        phase = "attempt_namespace_validation"
         attempt_evidence_root, _ = validate_attempt_namespace(args.isolated_root, args.attempt_id)
-    except ValueError as exc:
-        parser.error(str(exc))
-    if not args.evidence_output.resolve().is_relative_to(attempt_evidence_root):
-        parser.error("evidence output must remain inside its attempt namespace")
-    if not args.failure_output.resolve().is_relative_to(attempt_evidence_root):
-        parser.error("failure output must remain inside its attempt namespace")
-    password = getpass.getpass("Runtime encrypted signing key passphrase: ").encode()
-    evidence = execute_frozen_once(
-        candidate_file=args.candidate, replay_file=args.replay,
-        owner_file=args.owner_authorization, replay_public_file=args.replay_public,
-        owner_public_file=args.owner_public, runtime_public_file=args.runtime_public,
-        production_yaml=args.production_yaml,
-        production_rules=args.production_rules, isolated_yaml=args.isolated_yaml,
-        isolated_root=args.isolated_root, attempt_id=args.attempt_id, probe_specs=args.probe,
-        audit_path=args.audit_path,
-        failure_path=args.failure_output, runtime_private_pem=args.runtime_private.read_bytes(),
-        runtime_private_password=password,
-        budget_manifest=budget_manifest,
-    )
-    _write_exclusive(args.evidence_output, evidence)
-    print(f"Frozen runtime evidence saved: {args.evidence_output}")
-    return 0
+        if not args.evidence_output.resolve().is_relative_to(attempt_evidence_root):
+            raise OperationError("evidence output must remain inside its attempt namespace")
+        if not args.failure_output.resolve().is_relative_to(attempt_evidence_root):
+            raise OperationError("failure output must remain inside its attempt namespace")
+    except Exception as exc:
+        _write_preflight_failure(
+            preflight_path, isolated_root=args.isolated_root,
+            phase=phase, exc=exc, authorization=owner_preview,
+        )
+        print(f"PREFLIGHT_FAILURE_RECORD={preflight_path}", flush=True)
+        print(f"OPERATOR_ERROR={_redact_diagnostic(str(exc))}", file=sys.stderr, flush=True)
+        print(f"FINAL_EXECUTION_PHASE={phase}", flush=True)
+        return 2
+
+    prompt_started = datetime.now(timezone.utc)
+    print(f"RUNTIME_KEY_PROMPT_START_UTC={prompt_started.isoformat()}", flush=True)
+    try:
+        password = getpass.getpass("Runtime encrypted signing key passphrase: ").encode()
+    except Exception as exc:
+        _write_preflight_failure(
+            preflight_path, isolated_root=args.isolated_root,
+            phase="runtime_key_prompt", exc=exc, authorization=owner_preview,
+        )
+        print(f"PREFLIGHT_FAILURE_RECORD={preflight_path}", flush=True)
+        print(f"OPERATOR_ERROR={_redact_diagnostic(str(exc))}", file=sys.stderr, flush=True)
+        print("FINAL_EXECUTION_PHASE=runtime_key_prompt", flush=True)
+        return 2
+    prompt_completed = datetime.now(timezone.utc)
+    print(f"RUNTIME_KEY_PROMPT_COMPLETE_UTC={prompt_completed.isoformat()}", flush=True)
+    try:
+        runtime_private_pem = args.runtime_private.read_bytes()
+    except Exception as exc:
+        _write_preflight_failure(
+            preflight_path, isolated_root=args.isolated_root,
+            phase="runtime_private_key_loading", exc=exc, authorization=owner_preview,
+        )
+        print(f"PREFLIGHT_FAILURE_RECORD={preflight_path}", flush=True)
+        print(f"OPERATOR_ERROR={_redact_diagnostic(str(exc))}", file=sys.stderr, flush=True)
+        print("FINAL_EXECUTION_PHASE=runtime_private_key_loading", flush=True)
+        return 2
+    try:
+        evidence = execute_frozen_once(
+            candidate_file=args.candidate, replay_file=args.replay,
+            owner_file=args.owner_authorization, replay_public_file=args.replay_public,
+            owner_public_file=args.owner_public, runtime_public_file=args.runtime_public,
+            production_yaml=args.production_yaml,
+            production_rules=args.production_rules, isolated_yaml=args.isolated_yaml,
+            isolated_root=args.isolated_root, attempt_id=args.attempt_id, probe_specs=args.probe,
+            audit_path=args.audit_path, failure_path=args.failure_output,
+            runtime_private_pem=runtime_private_pem, runtime_private_password=password,
+            budget_manifest=budget_manifest, preflight_failure_path=preflight_path,
+            runtime_prompt_completed_at=prompt_completed,
+        )
+        _write_exclusive(args.evidence_output, evidence)
+        print(f"Frozen runtime evidence saved: {args.evidence_output}")
+        print("FINAL_EXECUTION_PHASE=complete", flush=True)
+        return 0
+    except Exception as exc:
+        print(f"OPERATOR_ERROR={_redact_diagnostic(str(exc))}", file=sys.stderr, flush=True)
+        return 1
 
 
 if __name__ == "__main__":

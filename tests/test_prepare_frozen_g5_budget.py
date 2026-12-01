@@ -57,7 +57,8 @@ def test_budget_preparation_binds_six_real_pcaps_and_is_read_only(tmp_path, monk
     manifest = budget_cli.prepare_budget_manifest(**values)
 
     assert verify_execution_budget_manifest(manifest)
-    assert manifest["schema_version"] == "g5_frozen_execution_budget_v3"
+    assert manifest["schema_version"] == "g5_frozen_execution_budget_v4"
+    assert manifest["authorization_requirements"]["signing_to_execution_reserve_seconds"] == 10
     assert manifest["dependency_inventory"] == []
     assert [item["case"] for item in manifest["probes"]] == [case for case, _ in CASES]
     assert all(item["packet_count"] == 1 for item in manifest["probes"])

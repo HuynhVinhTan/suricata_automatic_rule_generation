@@ -107,6 +107,27 @@ def test_owner_signing_delay_must_leave_the_reviewed_execution_budget():
         )
 
 
+def test_prepared_signing_to_transfer_reserve_uses_ten_seconds():
+    approved = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    expires = approved + timedelta(seconds=900)
+    remaining = _budget_api().enforce_owner_signing_delay(
+        approved_at=approved,
+        observed_at=approved + timedelta(seconds=50),
+        expires_at=expires,
+        complete_execution_budget_seconds=717.9466667,
+        signing_to_execution_reserve_seconds=10,
+    )
+    assert remaining == pytest.approx(850)
+    with pytest.raises(_budget_error(), match="owner signing"):
+        _budget_api().enforce_owner_signing_delay(
+            approved_at=approved,
+            observed_at=approved + timedelta(seconds=53),
+            expires_at=expires,
+            complete_execution_budget_seconds=717.9466667,
+            signing_to_execution_reserve_seconds=10,
+        )
+
+
 def test_runtime_passphrase_delay_must_leave_the_complete_budget():
     approved = datetime(2026, 12, 1, tzinfo=timezone.utc)
     expires = approved + timedelta(seconds=900)
@@ -115,6 +136,29 @@ def test_runtime_passphrase_delay_must_leave_the_complete_budget():
             approved_at=approved, prompt_completed_at=approved + timedelta(seconds=300),
             expires_at=expires, complete_execution_budget_seconds=650,
         )
+
+
+def test_runtime_prompt_after_deadline_fails_even_if_ttl_has_not_expired():
+    approved = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    expires = approved + timedelta(seconds=900)
+    with pytest.raises(_budget_error(), match="runtime key prompt"):
+        _budget_api().enforce_runtime_prompt_delay(
+            approved_at=approved, prompt_completed_at=approved + timedelta(seconds=301),
+            expires_at=expires, complete_execution_budget_seconds=717.9466667,
+        )
+
+
+def test_sixty_second_signing_transfer_allowance_leaves_only_two_seconds_for_prompt():
+    api = _budget_api()
+    approved = datetime(2026, 12, 1, 14, 50, 2, 686126, tzinfo=timezone.utc)
+    latest = api.latest_runtime_prompt_completion(
+        approved_at=approved,
+        expires_at=approved + timedelta(seconds=900),
+        complete_execution_budget_seconds=717.9466667,
+    )
+    total_prompt_headroom = (latest - approved).total_seconds()
+    assert total_prompt_headroom == pytest.approx(62.0533333)
+    assert total_prompt_headroom - 60 == pytest.approx(2.0533333)
 
 
 def test_budget_manifest_cannot_claim_more_than_fifteen_minute_authorization():
@@ -157,8 +201,12 @@ def test_dependency_bound_manifest_verifies_inputs_and_keeps_legacy_v2_compatibl
     assert not api.verify_execution_budget_manifest(legacy, require_dependency_binding=True)
 
     manifest = _build(api, dependency_inventory=dependency_inventory)
-    assert manifest["schema_version"] == "g5_frozen_execution_budget_v3"
+    assert manifest["schema_version"] == "g5_frozen_execution_budget_v4"
     assert manifest["dependency_inventory"] == dependency_inventory
+    assert manifest["authorization_requirements"]["signing_to_execution_reserve_seconds"] == 10
+    assert manifest["authorization_requirements"]["after_owner_signing_seconds"] == max(
+        720, manifest["outer_authorization_budget_seconds"] + 10,
+    )
     assert api.verify_execution_budget_manifest(
         manifest, require_dependency_binding=True,
         expected_dependency_inventory=dependency_inventory,
@@ -171,6 +219,16 @@ def test_dependency_bound_manifest_verifies_inputs_and_keeps_legacy_v2_compatibl
     changed["dependency_inventory"][0]["sha256"] = "e" * 64
     assert not api.verify_execution_budget_manifest(
         changed, require_dependency_binding=True,
+        expected_dependency_inventory=dependency_inventory,
+    )
+
+    historical_v3 = _build(
+        api, dependency_inventory=dependency_inventory,
+        _signing_to_execution_reserve_seconds=60,
+    )
+    assert historical_v3["schema_version"] == "g5_frozen_execution_budget_v3"
+    assert api.verify_execution_budget_manifest(
+        historical_v3, require_dependency_binding=True,
         expected_dependency_inventory=dependency_inventory,
     )
 

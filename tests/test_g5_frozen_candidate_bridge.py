@@ -586,9 +586,15 @@ def test_frozen_bridge_owner_contract_reaches_real_lifecycle(tmp_path, monkeypat
         }],
     )
     assert verify_execution_budget_manifest(budget, require_dependency_binding=True)
-    legacy_budget = dict(budget)
-    legacy_budget.pop("dependency_inventory")
-    legacy_budget["schema_version"] = "g5_frozen_execution_budget_v2"
+    legacy_budget = build_execution_budget_manifest(
+        budget["probes"],
+        stats_interval_seconds=budget["stats_interval_seconds"],
+        acl_operation_plan=budget["acl_operation_plan"],
+        candidate_id=budget["candidate_id"],
+        replay_attestation_sha256=budget["replay_attestation_sha256"],
+        attempt_id=budget["attempt_id"],
+        isolated_config_sha256=budget["isolated_config_sha256"],
+    )
     assert verify_execution_budget_manifest(legacy_budget)
     with pytest.raises(FrozenCandidateError, match="dependency-bound"):
         build_frozen_owner_authorization(
