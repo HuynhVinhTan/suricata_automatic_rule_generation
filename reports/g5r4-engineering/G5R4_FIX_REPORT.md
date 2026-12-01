@@ -48,6 +48,8 @@ G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
+Final verification: focused G5 set **196 passed, 4 skipped**; full offline suite **846 passed, 55 skipped**. Compileall, diff whitespace check, and the preparation CLI help path passed.
+
 ## 2026-12-01 outer-deadline redesign and audit recovery
 
 ### Code and test status
@@ -83,3 +85,34 @@ G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
 PR #5 remains OPEN/DRAFT/UNMERGED. This reconciliation does not authorize signing or execution.
+
+## 2026-12-01 final admission integrity patch
+
+Implemented strict v2 budget-manifest reconstruction, effective-config and stats-interval binding, exact six-probe replay/hash/packet-count binding, derived ACL-plan binding including ordered target/permission SHA256, and the distinct outer authorization/safety margin. Historical owner authorization v1 can still be verified, but the G5 frozen runtime requires the new budget-bound authorization. Packet parsing hashes the exact byte buffer counted.
+
+The operator performs read-only Stage A planning before namespace creation and lifecycle approval. Stage B materializes and verifies the pre-admitted config and ACL plan before lifecycle state changes. Failed construction now reports cleanup from observed namespace and artifact state rather than assuming cleanup succeeded. Syntax validation has a 60-second phase/subprocess ceiling; shutdown and child termination share a 35-second phase deadline.
+
+Read-only manifest command:
+
+```text
+PYTHONPATH=src python scripts/prepare_frozen_g5_budget.py --candidate <candidate.json> --replay-attestation <replay.json> --replay-public <replay.pub.pem> --isolated-yaml <isolated.yaml> --isolated-root <isolated-root> --attempt-id <attempt-id> --probe N1=<N1.pcap> --probe A1=<A1.pcap> --probe N2=<N2.pcap> --probe A2=<A2.pcap> --probe N3=<N3.pcap> --probe A3=<A3.pcap> --output <new-budget.json>
+```
+
+All six hash-matching PCAPs and the listed candidate, replay attestation/public key, and isolated config are required. The output parent must already exist, output must not exist, and output must be outside the isolated root. The command creates no attempt directory, runtime config, ACL change, process, or VM connection. This task did not generate a concrete manifest from frozen inputs.
+
+The documented 821 packets imply 35.473 seconds for twelve replay timeouts. Twelve full 15-second observations and the maximum freshness waits are retained. Conservative active admission is 248.473 seconds including candidate reload, ACL replacements, and mandatory rollback, 51.527 seconds below the fixed 300-second cap. At the maximum 15-second stats cadence, the modeled full outer work plus 120-second margin and 60-second post-signing reserve exceeds 900 seconds; admission remains fail-closed on exact supplied inputs. The exact config SHA, interval, and ACL counts are recorded by the prepared manifest only, so this report does not invent a concrete runtime plan.
+
+```text
+G5R4_BUDGET_MANIFEST_PASS=TRUE
+G5R4_CONFIG_BINDING_PASS=TRUE
+G5R4_PCAP_BUDGET_BINDING_PASS=TRUE
+G5R4_PRE_MUTATION_ADMISSION_PASS=TRUE
+G5R4_FAILURE_CLEANUP_PASS=TRUE
+G5R4_300S_ACTIVATION_FEASIBLE=TRUE
+OUTER_15M_EXPIRY_FEASIBLE=FALSE
+OWNER_KEYPAIR_PASS=BLOCKED
+AUDIT_CONTINUITY_PASS=BLOCKED
+G5R4_AUTHORIZATION_CREATED=FALSE
+G5R4_RUNTIME_ATTEMPT_STARTED=FALSE
+G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
+```

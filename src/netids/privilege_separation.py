@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 import shutil
@@ -259,26 +261,42 @@ def _access_specs(paths: AttemptAccessPaths, username: str) -> tuple[tuple[str, 
 
 def plan_acl_operations(
     paths: AttemptAccessPaths, *, active_rules_replacements: int = 2,
+    initial_rules_replacements: int = 1,
 ) -> dict:
     """Count the success-path ACL subprocess calls without mutating ACLs."""
-    if type(active_rules_replacements) is not int or active_rules_replacements < 0:
+    if (
+        type(active_rules_replacements) is not int or active_rules_replacements < 0
+        or type(initial_rules_replacements) is not int or initial_rules_replacements < 0
+    ):
         raise PrivilegeSeparationError("active rules ACL replacement count is invalid")
-    access_count = len(_access_specs(paths, SERVICE_USER))
+    access_specs = _access_specs(paths, SERVICE_USER)
+    access_count = len(access_specs)
+    target_plan = [
+        [permission, str(Path(path).resolve())]
+        for permission, path in access_specs
+    ]
+    target_plan_sha256 = hashlib.sha256(
+        json.dumps(target_plan, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
     output_count = len(paths.runtime_output_files)
     replacement_operations = 2 * active_rules_replacements
+    initial_replacement_operations = 2 * initial_rules_replacements
     cleanup_operations = 2 * access_count
     total_operations = (
         2 * access_count + 2 * output_count
-        + replacement_operations + cleanup_operations
+        + replacement_operations + initial_replacement_operations + cleanup_operations
     )
     return {
         "acl_target_count": access_count,
+        "acl_targets_sha256": target_plan_sha256,
         "runtime_output_count": output_count,
         "active_rules_replacements": active_rules_replacements,
+        "initial_rules_replacements": initial_rules_replacements,
         "initial_inspections": access_count,
         "initial_mutations": access_count,
         "runtime_output_verifications": 2 * output_count,
         "active_rules_replacement_operations": replacement_operations,
+        "initial_rules_replacement_operations": initial_replacement_operations,
         "restore_mutations": access_count,
         "restore_verifications": access_count,
         "cleanup_operations": cleanup_operations,
@@ -672,8 +690,9 @@ def referenced_configuration_files(
 
 def confine_configuration_references(
     configuration: dict, source_config: Path, *, attempt_root: Path, allowed_root: Path,
-) -> dict:
-    """Copy approved dependencies into the attempt and rewrite YAML references."""
+    materialize: bool = True, return_dependencies: bool = False,
+) -> dict | tuple[dict, tuple[Path, ...]]:
+    """Plan or copy approved dependencies and rewrite YAML references."""
     import copy
 
     source_config = Path(source_config).resolve()
@@ -703,9 +722,8 @@ def confine_configuration_references(
         if source in active:
             raise PrivilegeSeparationError("effective YAML include cycle is unsafe")
         destination = destination_for(source)
-        if destination.exists() or destination.is_symlink():
+        if materialize and (destination.exists() or destination.is_symlink()):
             raise PrivilegeSeparationError("attempt-local reference would overwrite an artifact")
-        destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         active.add(source)
         try:
             if yaml_required:
@@ -714,10 +732,13 @@ def confine_configuration_references(
                 except (OSError, UnicodeError, yaml.YAMLError) as exc:
                     raise PrivilegeSeparationError("nested YAML include is unreadable") from exc
                 rewritten = rewrite_document(document, source, destination)
-                with destination.open("x", encoding="utf-8") as output:
-                    yaml.safe_dump(rewritten, output, sort_keys=False)
+                if materialize:
+                    destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    with destination.open("x", encoding="utf-8") as output:
+                        yaml.safe_dump(rewritten, output, sort_keys=False)
                 yaml_rewritten.add(source)
-            else:
+            elif materialize:
+                destination.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 with source.open("rb") as input_file, destination.open("xb") as output_file:
                     shutil.copyfileobj(input_file, output_file)
         finally:
@@ -763,7 +784,8 @@ def confine_configuration_references(
                     source.parent, allowed_root,
                 )
                 destination_default = attempt_root / "references" / default_rule_path.relative_to(allowed_root)
-                destination_default.mkdir(mode=0o700, parents=True, exist_ok=True)
+                if materialize:
+                    destination_default.mkdir(mode=0o700, parents=True, exist_ok=True)
                 for index, item in enumerate(rule_values):
                     if item != "active.rules":
                         rule_values[index] = rewrite_value(
@@ -780,7 +802,8 @@ def confine_configuration_references(
         confined = rewrite_document(configuration, source_config, attempt_root / "suricata.yaml")
     finally:
         active.remove(source_config)
-    return confined
+    dependencies = tuple(mapping.values())
+    return (confined, dependencies) if return_dependencies else confined
 
 
 _STATUS_VALUE = re.compile(r"^(Uid|Gid|Groups|State|CapEff):[ \t]*(.*)$")

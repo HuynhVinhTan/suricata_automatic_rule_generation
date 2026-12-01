@@ -134,3 +134,38 @@ G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
 PR #5 remains OPEN/DRAFT/UNMERGED. This reconciliation does not authorize signing or execution.
+
+## Final admission integrity regressions (2026-12-01)
+
+| Requirement | Regression evidence |
+|---|---|
+| Required v2 SHA256 identities, exact probe cohort/counts, exact ACL plan including target digest, and independent manifest recalculation | `test_g5_runtime_budget.py`, `test_g5_frozen_candidate_bridge.py`, `test_g5_privilege_separation.py` |
+| Effective YAML hash, stats interval, ACL plan, six PCAP hashes/counts, replay identity and label/order binding | `test_isolated_runtime_preflight.py`, `test_prepare_frozen_g5_budget.py` |
+| Same-byte hash and PCAP packet count | `test_prepare_frozen_g5_budget.py` |
+| Stage A failure before namespace or lifecycle mutation | `test_failed_stage_a_admission_precedes_namespace_and_lifecycle` |
+| Cleanup claims reflect actual namespace/artifact state | `test_isolated_runtime_preflight.py` |
+| 60-second syntax phase/subprocess timeout and no activation after timeout | `test_g5_activation_deadlines.py` |
+| Combined 35-second shutdown and outer deadline clamp | `test_g5_activation_deadlines.py` |
+| Signed 300-second phase with baseline and rollback reserve | `test_g5_activation_deadlines.py`, `test_g5r4_active_ruleset_regression.py` |
+| Read-only CLI output and exclusive no-overwrite creation | `test_prepare_frozen_g5_budget.py` |
+
+The documented six PCAP counts are 224, 48, 225, 48, 228, 48 (821 total). The conservative 12-replay timeout estimate is 35.473 seconds, all twelve observation windows total 180 seconds, and the active-phase ceiling including worst-case baseline acquisition, candidate reload, ACL replacement and mandatory rollback is 248.473 seconds. This estimate retains the 300-second cap and every 15-second observation.
+
+Final focused G5 verification: **196 passed, 4 skipped**. Final full offline verification: **846 passed, 55 skipped**. `python -m compileall -q backend src scripts tests`, `git diff --check`, and the new CLI `--help` invocation passed. No JSON or YAML source files were changed; manifest canonical JSON and YAML input parsing are exercised by the new tests.
+
+The read-only preparation command is `PYTHONPATH=src python scripts/prepare_frozen_g5_budget.py --candidate <candidate.json> --replay-attestation <replay.json> --replay-public <replay.pub.pem> --isolated-yaml <isolated.yaml> --isolated-root <isolated-root> --attempt-id <attempt-id> --probe N1=<N1.pcap> --probe A1=<A1.pcap> --probe N2=<N2.pcap> --probe A2=<A2.pcap> --probe N3=<N3.pcap> --probe A3=<A3.pcap> --output <new-budget.json>`. The six exact files, their hashes and actual packet counts are required; output is exclusive and outside the runtime root. No concrete manifest was generated in this code-only task.
+
+```text
+G5R4_BUDGET_MANIFEST_PASS=TRUE
+G5R4_CONFIG_BINDING_PASS=TRUE
+G5R4_PCAP_BUDGET_BINDING_PASS=TRUE
+G5R4_PRE_MUTATION_ADMISSION_PASS=TRUE
+G5R4_FAILURE_CLEANUP_PASS=TRUE
+G5R4_300S_ACTIVATION_FEASIBLE=TRUE
+OUTER_15M_EXPIRY_FEASIBLE=FALSE
+OWNER_KEYPAIR_PASS=BLOCKED
+AUDIT_CONTINUITY_PASS=BLOCKED
+G5R4_AUTHORIZATION_CREATED=FALSE
+G5R4_RUNTIME_ATTEMPT_STARTED=FALSE
+G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
+```

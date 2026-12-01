@@ -102,6 +102,7 @@ def _runtime_harness(tmp_path, monkeypatch, candidate_bytes, *, fail_first_reloa
     runtime.attempt_root = tmp_path
     runtime.suricatasc = "suricatasc"
     runtime.deadline_monotonic = None
+    runtime.signed_activation_budget_seconds = 300.0
     runtime.latency_trace = None
     runtime.probe_plan = ()
     runtime.attack_pcap = Path("attack.pcap")

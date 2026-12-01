@@ -40,6 +40,8 @@ G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
+Final offline verification: focused G5 set **196 passed, 4 skipped** and full suite **846 passed, 55 skipped**. Compileall, diff whitespace check, and CLI help passed.
+
 Native socket, exact-candidate, rollback, cleanup and integration `TRUE` values are supported by the hash-verified archive. The 300-second activation budget remains UNVERIFIED because full startup, validation, privilege-drop, ACL-cleanup, and signing durations are not established. Runtime acceptance is NOT_RUN. PR #5 remains OPEN/DRAFT and has not been merged.
 
 ## 2026-12-01 outer-deadline redesign and audit recovery
@@ -77,3 +79,34 @@ G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
 PR #5 remains OPEN/DRAFT/UNMERGED. This reconciliation does not authorize signing or execution.
+
+## Final admission integrity patch (2026-12-01)
+
+The G5 admission path now binds a recalculable v2 manifest to exact candidate, replay attestation, attempt, derived effective-config SHA256 and stats interval, all six replay case/label/hash/count tuples, replay timeouts, observation/baseline limits, exact ACL operation counts and ordered target/permission SHA256, phase budgets, and a separate 120-second safety margin. Historical owner authorization v1 verification remains supported, while new G5 runtime authorization rejects legacy or incomplete budget bindings.
+
+Stage A calculates and compares all signed inputs without writing. It verifies the hash of the same PCAP bytes used for independent packet counting and derives the exact future ACL plan. Attempt creation and lifecycle approval follow only after Stage A; a regression test confirms denied admission produces neither. Stage B checks materialized config and ACL state against that plan. Failure cleanup reporting now examines the actual namespace and owned artifacts.
+
+The reproducible read-only preparation invocation is:
+
+```text
+PYTHONPATH=src python scripts/prepare_frozen_g5_budget.py --candidate <candidate.json> --replay-attestation <replay.json> --replay-public <replay.pub.pem> --isolated-yaml <isolated.yaml> --isolated-root <isolated-root> --attempt-id <attempt-id> --probe N1=<N1.pcap> --probe A1=<A1.pcap> --probe N2=<N2.pcap> --probe A2=<A2.pcap> --probe N3=<N3.pcap> --probe A3=<A3.pcap> --output <new-budget.json>
+```
+
+It requires the candidate, replay attestation/public key, isolated template, root/attempt identity and six exact PCAPs; output is exclusive, new, and outside the isolated root. It creates no namespace, runtime configuration, ACL change or process. No concrete frozen-input manifest was generated in this task.
+
+The runtime syntax check is capped at 60 seconds. Combined shutdown and child termination are capped at 35 seconds and by the outer deadline. The 120-second final safety margin remains outside modeled execution duration. For the recorded 821 packet cohort, all twelve replay timeouts estimate to 35.473 seconds, all twelve observations remain 15 seconds each, and a conservative active phase totals 248.473 seconds, 51.527 below the fixed 300-second cap. Each uncompleted probe remains reserved with its full signed baseline ceiling; a fresh sample can satisfy baseline acquisition sooner. The outer 900-second admission may reject worst-case full freshness and exact ACL costs; no real runtime manifest was prepared. Owner keypair matching and persistent audit continuity remain blocked.
+
+```text
+G5R4_BUDGET_MANIFEST_PASS=TRUE
+G5R4_CONFIG_BINDING_PASS=TRUE
+G5R4_PCAP_BUDGET_BINDING_PASS=TRUE
+G5R4_PRE_MUTATION_ADMISSION_PASS=TRUE
+G5R4_FAILURE_CLEANUP_PASS=TRUE
+G5R4_300S_ACTIVATION_FEASIBLE=TRUE
+OUTER_15M_EXPIRY_FEASIBLE=FALSE
+OWNER_KEYPAIR_PASS=BLOCKED
+AUDIT_CONTINUITY_PASS=BLOCKED
+G5R4_AUTHORIZATION_CREATED=FALSE
+G5R4_RUNTIME_ATTEMPT_STARTED=FALSE
+G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
+```

@@ -31,7 +31,7 @@ from netids.g5_frozen_candidate import (
 )
 from netids.isolated_suricata_runtime import (
     IsolatedSuricataRuntime, VM1_HOST, is_verified_vm1_host,
-    validate_attempt_namespace,
+    plan_effective_runtime_configuration, validate_attempt_namespace,
 )
 from netids.lifecycle_ed25519 import private_key_matches_public, sha256_file, sign_record
 from netids.g5_runtime_budget import (
@@ -88,6 +88,70 @@ def _production_state(before, after):
     if not isinstance(before, dict) or not isinstance(after, dict):
         return "not_verified"
     return "unchanged" if before == after else "changed"
+
+
+def _cleanup_state_without_runtime(attempt_root: Path):
+    """Prove absence when Stage B never returned a runtime owner object."""
+    attempt_root = Path(attempt_root)
+    owned_artifacts = (
+        attempt_root / "runtime" / "lab-suricata.pid",
+        attempt_root / "runtime" / "lab-suricata.socket",
+        attempt_root / "rules" / "active.rules",
+    )
+    namespace_absent = not attempt_root.exists() and not attempt_root.is_symlink()
+    artifacts_absent = not any(path.exists() or path.is_symlink() for path in owned_artifacts)
+    verified = namespace_absent and artifacts_absent
+    return {
+        "process_stopped": verified,
+        "artifacts_removed": verified,
+        "cleanup_verified": verified,
+        "cleanup_status": "not_needed" if verified else "failed",
+    }
+
+
+def _plan_frozen_runtime_admission(
+    *, candidate, replay, budget_manifest, probe_specs, isolated_yaml,
+    isolated_root, attempt_id,
+):
+    """Pure Stage A: bind the signed budget to all exact inputs before writes."""
+    if not verify_execution_budget_manifest(budget_manifest):
+        raise OperationError("execution budget manifest does not recalculate exactly")
+    if (
+        budget_manifest.get("candidate_id") != candidate.get("candidate_id")
+        or budget_manifest.get("replay_attestation_sha256") != _digest(replay)
+        or budget_manifest.get("attempt_id") != attempt_id
+    ):
+        raise OperationError("budget candidate, replay or attempt binding mismatch")
+    probe_plan = _probe_paths(probe_specs, replay.get("probe_plan"))
+    signed_probes = budget_manifest.get("probes")
+    if not isinstance(signed_probes, list) or len(signed_probes) != 6 or len(probe_plan) != 6:
+        raise OperationError("budget requires the exact six replay probes")
+    for actual, signed in zip(probe_plan, signed_probes):
+        if (
+            actual.get("case") != signed.get("case")
+            or actual.get("label") != signed.get("label")
+            or actual.get("pcap_sha256") != signed.get("pcap_sha256")
+        ):
+            raise OperationError("budget probe identity differs from signed replay attestation")
+        try:
+            packet_count = IsolatedSuricataRuntime._pcap_packet_count(
+                actual["path"], expected_sha256=signed["pcap_sha256"],
+            )
+        except (KeyError, OSError, ValueError, TypeError) as exc:
+            raise OperationError("could not independently count a frozen PCAP") from exc
+        if packet_count != signed.get("packet_count"):
+            raise OperationError(f"actual PCAP packet count mismatch for {actual['case']}")
+    plan = plan_effective_runtime_configuration(
+        isolated_yaml, root=Path(isolated_root), attempt_id=attempt_id,
+    )
+    if plan["effective_config_sha256"] != budget_manifest.get("isolated_config_sha256"):
+        raise OperationError("effective isolated configuration hash mismatch")
+    if plan["stats_interval_seconds"] != budget_manifest.get("stats_interval_seconds"):
+        raise OperationError("effective stats.interval differs from signed budget")
+    if plan["acl_operation_plan"] != budget_manifest.get("acl_operation_plan"):
+        raise OperationError("actual ACL operation plan differs from signed budget")
+    plan["probe_plan"] = probe_plan
+    return plan
 
 
 def _deadline_from_authorization(
@@ -189,12 +253,6 @@ def execute_frozen_once(
             raise OperationError("untrusted or mismatched frozen owner authorization")
     if not isinstance(budget_manifest, dict):
         raise OperationError("signed execution budget manifest is required")
-    if not verify_execution_budget_manifest(budget_manifest):
-        raise OperationError("execution budget manifest does not recalculate exactly")
-    if budget_manifest.get("attempt_id") != attempt_id:
-        raise OperationError("execution budget attempt does not match the requested attempt")
-    if budget_manifest.get("activation_window_seconds", 301) > 300:
-        raise OperationError("signed execution budget exceeds the 300-second activation cap")
     deadline, authorization_expires_at, authorization_remaining_at_start = (
         _deadline_from_authorization(
             owner, started_at=attempt_started_at, started_monotonic=started_monotonic,
@@ -220,12 +278,17 @@ def execute_frozen_once(
     if Path(audit_path).resolve() != Path(isolated_root).resolve() / "audit" / "owner-once.jsonl":
         raise OperationError("audit path must be the candidate-specific persistent one-shot ledger")
     _check_outer_deadline(deadline)
+    admitted_plan = _plan_frozen_runtime_admission(
+        candidate=candidate, replay=replay, budget_manifest=budget_manifest,
+        probe_specs=probe_specs, isolated_yaml=isolated_yaml,
+        isolated_root=isolated_root, attempt_id=attempt_id,
+    )
+    probe_plan = admitted_plan["probe_plan"]
     with latency.stage("production_safety_snapshot_before", component="runtime"):
         before = production_snapshot(production_yaml, production_rules, forbidden_sid=SID)
     _check_outer_deadline(deadline)
     _require_candidate_baseline(candidate, before)
     with latency.stage("probe_hash_verification", component="runtime"):
-        probe_plan = _probe_paths(probe_specs, replay["probe_plan"])
         _require_runtime_keypair(runtime_private_pem, runtime_private_password, runtime_public)
     _check_outer_deadline(deadline)
     lifecycle = None
@@ -238,6 +301,21 @@ def execute_frozen_once(
     signed = None
     try:
         _check_outer_deadline(deadline)
+        runtime = IsolatedSuricataRuntime(
+            config=isolated_yaml,
+            attack_pcap=next(probe["path"] for probe in probe_plan if probe["label"] == "ATTACK"),
+            attack_sha256=next(probe["pcap_sha256"] for probe in probe_plan if probe["label"] == "ATTACK"),
+            normal_pcap=next(probe["path"] for probe in probe_plan if probe["label"] == "NORMAL"),
+            normal_sha256=next(probe["pcap_sha256"] for probe in probe_plan if probe["label"] == "NORMAL"),
+            probe_plan=probe_plan, deadline_monotonic=deadline,
+            require_rollback_calibration=True,
+            expected_acl_operation_plan=budget_manifest["acl_operation_plan"],
+            admitted_plan=admitted_plan, defer_preflight=True,
+            signed_activation_budget_seconds=budget_manifest["activation_window_seconds"],
+            candidate_sid=SID, candidate_rule_sha256=candidate["rule_sha256"],
+            root=isolated_root, attempt_id=attempt_id, latency_trace=latency,
+        )
+        runtime.prepare_attempt()
         lifecycle = RuleLifecycle(
             audit_path, isolated_root=isolated_root,
             replay_verification_key=replay_public, owner_verification_key=owner_public,
@@ -249,18 +327,6 @@ def execute_frozen_once(
         lifecycle.record_validation(proposed, replay)
         lifecycle.transition(proposed, "AWAITING_APPROVAL")
         lifecycle.approve(proposed, owner)
-        runtime = IsolatedSuricataRuntime(
-            config=isolated_yaml,
-            attack_pcap=next(probe["path"] for probe in probe_plan if probe["label"] == "ATTACK"),
-            attack_sha256=next(probe["pcap_sha256"] for probe in probe_plan if probe["label"] == "ATTACK"),
-            normal_pcap=next(probe["path"] for probe in probe_plan if probe["label"] == "NORMAL"),
-            normal_sha256=next(probe["pcap_sha256"] for probe in probe_plan if probe["label"] == "NORMAL"),
-            probe_plan=probe_plan, deadline_monotonic=deadline,
-            require_rollback_calibration=True,
-            expected_acl_operation_plan=budget_manifest["acl_operation_plan"],
-            candidate_sid=SID, candidate_rule_sha256=candidate["rule_sha256"],
-            root=isolated_root, attempt_id=attempt_id, latency_trace=latency,
-        )
         staged = lifecycle.stage(proposed, Path(isolated_root) / "rules", activate=True, runtime=runtime)
         _check_outer_deadline(deadline)
         if staged.get("status") != "active_in_isolated_lab":
@@ -337,8 +403,10 @@ def execute_frozen_once(
                 path.exists() for path in (runtime.pidfile, runtime.socket_path, runtime.active_rules)
             )
         else:
-            cleanup_process_stopped = True
-            cleanup_artifacts_removed = True
+            cleanup = _cleanup_state_without_runtime(attempt_evidence_root)
+            cleanup_process_stopped = cleanup["process_stopped"]
+            cleanup_artifacts_removed = cleanup["artifacts_removed"]
+            cleanup_verified = cleanup["cleanup_verified"]
 
     if operation_error is None and time.monotonic() >= deadline:
         operation_error = OperationError("signed authorization expired during cleanup")
@@ -387,7 +455,10 @@ def execute_frozen_once(
             "accepted": False,
             "rollback_status": rollback_status,
             "rollback_verified": rollback_verified,
-            "cleanup_status": "verified" if cleanup_verified else "failed" if runtime is not None else "not_attempted",
+            "cleanup_status": (
+                "verified" if cleanup_verified else "failed"
+                if runtime is not None or attempt_evidence_root.exists() else "not_needed"
+            ),
             "cleanup_verified": cleanup_verified,
             "cleanup_process_stopped": cleanup_process_stopped,
             "cleanup_artifacts_removed": cleanup_artifacts_removed,

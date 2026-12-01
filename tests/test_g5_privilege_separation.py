@@ -1,4 +1,5 @@
 import os
+import re
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -732,10 +733,51 @@ def test_acl_budget_counts_each_inspection_mutation_verification_and_restore(tmp
     assert plan["active_rules_replacement_operations"] == 4
     assert plan["restore_mutations"] == 7
     assert plan["restore_verifications"] == 7
-    assert plan["total_operations"] == 34
+    assert plan["total_operations"] == 36
     assert plan["cleanup_operations"] == 14
-    assert plan["total_seconds"] == 68
+    assert plan["total_seconds"] == 72
     assert plan["cleanup_seconds"] == 28
+    assert re.fullmatch(r"[0-9a-f]{64}", plan["acl_targets_sha256"])
+
+
+def test_acl_target_digest_distinguishes_same_count_different_targets(tmp_path):
+    root = tmp_path / "attempt"
+    base = dict(
+        attempt_root=root, runtime_dir=root / "runtime", rules_dir=root / "rules",
+        active_rules=root / "rules" / "active.rules", logs_dir=root / "logs",
+        effective_config=root / "suricata.yaml",
+    )
+    first = ps.AttemptAccessPaths(
+        **base, runtime_output_files=(root / "logs" / "one.json",),
+    )
+    second = ps.AttemptAccessPaths(
+        **base, runtime_output_files=(root / "logs" / "two.json",),
+    )
+
+    assert ps.plan_acl_operations(first)["total_operations"] == ps.plan_acl_operations(second)["total_operations"]
+    assert ps.plan_acl_operations(first)["acl_targets_sha256"] != ps.plan_acl_operations(second)["acl_targets_sha256"]
+
+
+def test_acl_plan_is_derivable_for_future_paths_without_filesystem_mutation(tmp_path):
+    root = tmp_path / "isolated"
+    root.mkdir()
+    config = root / "isolated.yaml"
+    nested = root / "references" / "class.conf"
+    nested.parent.mkdir()
+    config.write_text("classification-file: references/class.conf\n", encoding="utf-8")
+    nested.write_text("classifications\n", encoding="utf-8")
+    attempt = root / "attempts" / "attempt-pure"
+    from netids.privilege_separation import confine_configuration_references
+    template = yaml.safe_load(config.read_text(encoding="utf-8"))
+
+    effective, dependencies = confine_configuration_references(
+        template, config, attempt_root=attempt, allowed_root=root,
+        materialize=False, return_dependencies=True,
+    )
+
+    assert not attempt.exists()
+    assert len(dependencies) == 1
+    assert (attempt / effective["classification-file"]).resolve() == dependencies[0]
 
 
 def test_acl_failure_is_fail_closed(tmp_path):
@@ -938,7 +980,7 @@ def test_shutdown_does_not_remove_attempt_files_when_process_survives(tmp_path):
         path.write_text("owned", encoding="utf-8")
     runtime._output_collectors = []
     runtime._record_diagnostic = lambda *args, **kwargs: None
-    runtime._terminate_child = lambda: False
+    runtime._terminate_child = lambda **_kwargs: False
     runtime._acl_paths = None
     runtime.deadline_monotonic = None
     runtime._command = lambda _command, **_kwargs: (_ for _ in ()).throw(IsolatedRuntimeError("shutdown unavailable"))

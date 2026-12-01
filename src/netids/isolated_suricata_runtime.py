@@ -28,7 +28,10 @@ from pathlib import Path
 import yaml
 
 from netids.lifecycle_ed25519 import sha256_file
-from netids.g5_runtime_budget import calculate_replay_timeout
+from netids.g5_runtime_budget import (
+    ACL_SUBPROCESS_TIMEOUT_SECONDS, SHUTDOWN_PHASE_SECONDS,
+    SYNTAX_VALIDATION_SECONDS, calculate_replay_timeout,
+)
 from netids.privilege_separation import (
     AttemptAccessPaths, PrivilegeSeparationError, SERVICE_GID, SERVICE_GROUP,
     SERVICE_UID, SERVICE_USER, apply_attempt_acls,
@@ -195,6 +198,53 @@ def generate_effective_suricata_configuration(
     return SURICATA_YAML_HEADER + yaml.safe_dump(configuration, sort_keys=False) + "\n"
 
 
+def plan_effective_runtime_configuration(
+    template_path: Path, *, root: Path, attempt_id: str,
+) -> dict:
+    """Derive future effective YAML identity and ACL operations without writes."""
+    attempt_root, socket_path = validate_attempt_namespace(Path(root), attempt_id)
+    template_path = Path(template_path)
+    if template_path.is_symlink() or not template_path.is_file():
+        raise IsolatedRuntimeError("isolated configuration template is missing or unsafe")
+    _config_safe(template_path, Path(root))
+    try:
+        template = yaml.safe_load(template_path.read_text(encoding="utf-8"))
+        confined, references = confine_configuration_references(
+            template, template_path, attempt_root=attempt_root,
+            allowed_root=Path(root), materialize=False, return_dependencies=True,
+        )
+        active_rules = attempt_root / "rules" / "active.rules"
+        logdir = attempt_root / "logs"
+        effective_text = generate_effective_suricata_configuration(
+            confined, active_rules=active_rules, socket_path=socket_path,
+        )
+        effective = yaml.safe_load(effective_text)
+        stats = effective.get("stats") if isinstance(effective, dict) else None
+        interval = stats.get("interval") if isinstance(stats, dict) else None
+        if type(interval) not in (int, float) or not math.isfinite(interval) or interval <= 0:
+            raise IsolatedRuntimeError("effective stats.interval is missing or invalid")
+        outputs = runtime_output_paths(effective, logdir)
+        paths = AttemptAccessPaths(
+            attempt_root=attempt_root, runtime_dir=socket_path.parent,
+            rules_dir=active_rules.parent, active_rules=active_rules,
+            logs_dir=logdir, effective_config=attempt_root / "suricata.yaml",
+            referenced_files=references, runtime_output_files=outputs,
+        )
+        acl_plan = plan_acl_operations(paths, active_rules_replacements=2)
+    except (OSError, UnicodeError, TypeError, ValueError, yaml.YAMLError, PrivilegeSeparationError) as exc:
+        raise IsolatedRuntimeError("Pure effective runtime planning failed") from exc
+    return {
+        "attempt_root": attempt_root,
+        "socket_path": socket_path,
+        "effective_config_text": effective_text,
+        "effective_config_sha256": hashlib.sha256(effective_text.encode("utf-8")).hexdigest(),
+        "stats_interval_seconds": float(interval),
+        "referenced_files": tuple(references),
+        "runtime_output_files": tuple(outputs),
+        "acl_operation_plan": acl_plan,
+    }
+
+
 def validate_attempt_namespace(root: Path, attempt_id: str) -> tuple[Path, Path]:
     """Validate future namespace and socket before lifecycle or authorization use."""
     attempt_id = validate_attempt_id(attempt_id)
@@ -345,6 +395,8 @@ class IsolatedSuricataRuntime:
         deadline_monotonic=None, latency_trace=None,
         require_rollback_calibration=False,
         expected_acl_operation_plan=None,
+        admitted_plan=None, defer_preflight=False,
+        signed_activation_budget_seconds=None,
     ):
         self.root = Path(root)
         self.config_source = Path(config)
@@ -373,6 +425,8 @@ class IsolatedSuricataRuntime:
         self.latency_trace = latency_trace
         self.require_rollback_calibration = bool(require_rollback_calibration)
         self.expected_acl_operation_plan = expected_acl_operation_plan
+        self.admitted_plan = admitted_plan
+        self.signed_activation_budget_seconds = signed_activation_budget_seconds
         self.rollback_reload_samples = ()
         self.rollback_reserve_seconds = None
         self.activation_window_started_monotonic = None
@@ -417,7 +471,17 @@ class IsolatedSuricataRuntime:
         self._last_attack_eve = ""
         self.probe_results = []
         self._last_probe_stats = None
+        self._preflight_complete = False
+        if not defer_preflight:
+            self._preflight()
+            self._preflight_complete = True
+
+    def prepare_attempt(self) -> None:
+        """Stage B: materialize the already admitted, exclusive attempt."""
+        if self._preflight_complete:
+            raise IsolatedRuntimeError("runtime attempt was already prepared")
         self._preflight()
+        self._preflight_complete = True
 
     def _check_deadline(self):
         if self.deadline_monotonic is not None and time.monotonic() >= self.deadline_monotonic:
@@ -444,11 +508,14 @@ class IsolatedSuricataRuntime:
         self._check_deadline()
         started = time.monotonic()
         self.activation_window_started_monotonic = started
-        self.activation_window_deadline_monotonic = started + ACTIVATION_WINDOW_SECONDS
+        signed_budget = self.signed_activation_budget_seconds
+        if type(signed_budget) not in (int, float) or not math.isfinite(signed_budget) or not 0 < signed_budget <= ACTIVATION_WINDOW_SECONDS:
+            raise IsolatedRuntimeError("signed active-phase budget is missing or invalid")
+        self.activation_window_deadline_monotonic = started + signed_budget
         self.activation_window_started_at = datetime.now(timezone.utc).isoformat()
         self._record_diagnostic(
             "activation_window", status="started",
-            max_activation_seconds=ACTIVATION_WINDOW_SECONDS,
+            max_activation_seconds=signed_budget,
             activation_window_started_at=self.activation_window_started_at,
         )
 
@@ -600,6 +667,10 @@ class IsolatedSuricataRuntime:
             effective = generate_effective_suricata_configuration(
                 confined, active_rules=self.active_rules, socket_path=self.socket_path,
             )
+            effective_hash = hashlib.sha256(effective.encode("utf-8")).hexdigest()
+            admitted_plan = getattr(self, "admitted_plan", None)
+            if admitted_plan is not None and effective_hash != admitted_plan.get("effective_config_sha256"):
+                raise IsolatedRuntimeError("materialized effective configuration differs from pure admission plan")
             _atomic(self.config, effective.encode("utf-8"))
         except (OSError, UnicodeError, TypeError, ValueError, yaml.YAMLError, PrivilegeSeparationError) as exc:
             raise IsolatedRuntimeError("Could not create effective attempt configuration") from exc
@@ -678,13 +749,16 @@ class IsolatedSuricataRuntime:
             deadline_monotonic=self.deadline_monotonic,
         )
 
-    def _terminate_child(self) -> bool:
+    def _terminate_child(self, *, phase_deadline=None) -> bool:
         process = self.process
         if process is None or process.poll() is not None:
             return True
-        deadline = getattr(self, "deadline_monotonic", None)
-        remaining = None if deadline is None else deadline - time.monotonic()
-        wait_timeout = 5.0 if remaining is None else max(0.0, min(5.0, remaining))
+        now = time.monotonic()
+        termination_deadline = now + 10.0
+        for deadline in (phase_deadline, getattr(self, "deadline_monotonic", None)):
+            if deadline is not None:
+                termination_deadline = min(termination_deadline, deadline)
+        wait_timeout = max(0.0, min(5.0, termination_deadline - now))
         try:
             process.terminate()
             if wait_timeout <= 0:
@@ -694,8 +768,7 @@ class IsolatedSuricataRuntime:
         except (OSError, subprocess.TimeoutExpired):
             try:
                 process.kill()
-                remaining = None if deadline is None else deadline - time.monotonic()
-                wait_timeout = 5.0 if remaining is None else max(0.0, min(5.0, remaining))
+                wait_timeout = max(0.0, min(5.0, termination_deadline - time.monotonic()))
                 if wait_timeout <= 0:
                     return process.poll() is not None
                 process.wait(timeout=wait_timeout)
@@ -1095,8 +1168,10 @@ class IsolatedSuricataRuntime:
         return digest, flows
 
     @staticmethod
-    def _pcap_packet_count(path: Path) -> int:
+    def _pcap_packet_count(path: Path, *, expected_sha256: str | None = None) -> int:
         raw = Path(path).read_bytes()
+        if expected_sha256 is not None and hashlib.sha256(raw).hexdigest() != expected_sha256:
+            raise ValueError("activation budget PCAP hash mismatch while counting packets")
         magic = raw[:4]
         endian = (
             "<" if magic in (b"\xd4\xc3\xb2\xa1", b"\x4d\x3c\xb2\xa1")
@@ -1119,12 +1194,14 @@ class IsolatedSuricataRuntime:
             raise ValueError("activation budget PCAP has no packets")
         return count
 
-    def _probe_budget_seconds(self, probe, *, include_baseline=False) -> float:
+    def _probe_budget_seconds(self, probe) -> float:
         path = Path(probe["path"])
         expected_hash = probe.get("pcap_sha256")
         if not isinstance(expected_hash, str) or sha256_file(path) != expected_hash:
             raise IsolatedRuntimeError("activation budget PCAP hash mismatch")
-        replay_seconds = calculate_replay_timeout(self._pcap_packet_count(path))
+        replay_seconds = calculate_replay_timeout(
+            self._pcap_packet_count(path, expected_sha256=expected_hash),
+        )
         baseline_seconds = min(PROBE_BASELINE_SECONDS, self._configured_stats_interval())
         return baseline_seconds + PROBE_OBSERVATION_SECONDS + replay_seconds
 
@@ -1175,8 +1252,8 @@ class IsolatedSuricataRuntime:
         if not self.probe_plan:
             return 0.0
         return sum(
-            self._probe_budget_seconds(probe, include_baseline=index == 0)
-            for index, probe in enumerate(self.probe_plan[start_index:], start=start_index)
+            self._probe_budget_seconds(probe)
+            for probe in self.probe_plan[start_index:]
         )
 
     def _ensure_activation_budget(self, *, calibrate=True):
@@ -1185,9 +1262,19 @@ class IsolatedSuricataRuntime:
         reserve = self.rollback_reserve_seconds if calibrate else ROLLBACK_PHASE_BUDGET_SECONDS
         if type(reserve) not in (int, float) or not math.isfinite(reserve) or reserve <= 0:
             raise IsolatedRuntimeError("rollback reserve is unavailable")
+        if reserve > ROLLBACK_PHASE_BUDGET_SECONDS:
+            raise IsolatedRuntimeError("measured rollback reserve exceeds the signed rollback budget")
         reload_allowance = 2 * SOCKET_CANDIDATE_COMMAND_TIMEOUT_SECONDS
-        required = reload_allowance + self._activation_plan_seconds() + reserve
-        available = ACTIVATION_WINDOW_SECONDS
+        acl_plan = getattr(self, "expected_acl_operation_plan", None) or {}
+        active_acl_seconds = (
+            acl_plan.get("active_rules_replacement_operations", 0)
+            * ACL_SUBPROCESS_TIMEOUT_SECONDS
+        )
+        required = reload_allowance + self._activation_plan_seconds() + active_acl_seconds + reserve
+        signed_available = self.signed_activation_budget_seconds
+        if type(signed_available) not in (int, float) or not math.isfinite(signed_available):
+            raise IsolatedRuntimeError("signed active-phase budget is unavailable")
+        available = min(ACTIVATION_WINDOW_SECONDS, signed_available)
         if self.deadline_monotonic is not None:
             available = min(available, self.deadline_monotonic - time.monotonic())
         self._record_diagnostic(
@@ -1196,6 +1283,8 @@ class IsolatedSuricataRuntime:
             active_probe_count=len(self.probe_plan),
             candidate_reload_and_verify_allowance_seconds=reload_allowance,
             candidate_reload_budget_source="two_socket_command_timeout_ceilings",
+            active_rules_acl_replacement_budget_seconds=active_acl_seconds,
+            signed_activation_budget_seconds=signed_available,
             rollback_reserve_seconds=reserve,
         )
         if required > available:
@@ -1485,13 +1574,25 @@ class IsolatedSuricataRuntime:
         temporary = directory / "validate-candidate.rules"
         if temporary.exists():
             return False
+        syntax_deadline = time.monotonic() + SYNTAX_VALIDATION_SECONDS
+        if self.deadline_monotonic is not None:
+            syntax_deadline = min(syntax_deadline, self.deadline_monotonic)
+        syntax_timeout = max(0.0, min(
+            SYNTAX_VALIDATION_SECONDS, syntax_deadline - time.monotonic(),
+        ))
         try:
             _atomic(temporary, rule.encode("utf-8") + b"\n")
             result = _run(
                 self._validation_rule_arguments(temporary),
-                timeout=120, deadline_monotonic=self.deadline_monotonic,
+                timeout=syntax_timeout, deadline_monotonic=syntax_deadline,
                 cwd=self.attempt_root,
             )
+            if time.monotonic() > syntax_deadline:
+                self._record_diagnostic(
+                    "syntax_validation", status="failed",
+                    error="syntax validation exceeded its 60-second phase deadline",
+                )
+                return False
             return result.returncode == 0
         except IsolatedRuntimeError as exc:
             self._record_diagnostic("syntax_validation", status="failed", error=str(exc))
@@ -1518,9 +1619,9 @@ class IsolatedSuricataRuntime:
             self._start()
             if self.probe_plan or getattr(self, "require_rollback_calibration", False):
                 self._ensure_activation_budget(calibrate=True)
-            self._replace_active_rules(source.read_bytes())
             self._begin_activation_window()
             try:
+                self._replace_active_rules(source.read_bytes())
                 self._command(
                     "ruleset-reload-rules",
                     timeout_seconds=SOCKET_CANDIDATE_COMMAND_TIMEOUT_SECONDS,
@@ -1673,10 +1774,19 @@ class IsolatedSuricataRuntime:
         for index, probe in enumerate(self.probe_plan):
             if phase == "active":
                 self._check_activation_deadline()
-                reserve = getattr(self, "rollback_reserve_seconds", None)
-                if type(reserve) not in (int, float) or not math.isfinite(reserve) or reserve <= 0:
+                measured_reserve = getattr(self, "rollback_reserve_seconds", None)
+                if type(measured_reserve) not in (int, float) or not math.isfinite(measured_reserve) or measured_reserve <= 0:
                     self._record_not_run(phase, "measured rollback reserve is unavailable")
                     return False
+                acl_plan = getattr(self, "expected_acl_operation_plan", None) or {}
+                active_replace_ops = acl_plan.get("active_rules_replacement_operations", 0)
+                if type(active_replace_ops) is not int or active_replace_ops % 2:
+                    self._record_not_run(phase, "signed rollback ACL reserve is invalid")
+                    return False
+                rollback_acl_seconds = (
+                    active_replace_ops // 2 * ACL_SUBPROCESS_TIMEOUT_SECONDS
+                )
+                reserve = ROLLBACK_PHASE_BUDGET_SECONDS + rollback_acl_seconds
                 required = self._activation_plan_seconds(index) + reserve
                 deadline = getattr(self, "activation_window_deadline_monotonic", None)
                 if deadline is None:
@@ -1705,20 +1815,29 @@ class IsolatedSuricataRuntime:
     def shutdown(self) -> bool:
         """Only shut down the Popen-owned isolated process, never systemd."""
         shutdown_error = False
+        shutdown_deadline = time.monotonic() + SHUTDOWN_PHASE_SECONDS
+        outer_deadline = getattr(self, "deadline_monotonic", None)
+        if outer_deadline is not None:
+            shutdown_deadline = min(shutdown_deadline, outer_deadline)
         try:
             if self.process is not None and self.process.poll() is None:
-                self._command("shutdown", timeout_seconds=SOCKET_SHUTDOWN_COMMAND_TIMEOUT_SECONDS)
-                wait_timeout = 20.0
-                if self.deadline_monotonic is not None:
-                    remaining = self.deadline_monotonic - time.monotonic()
-                    if remaining <= 0:
-                        raise IsolatedRuntimeError("authorization deadline expired during shutdown")
-                    wait_timeout = min(wait_timeout, remaining)
+                remaining = shutdown_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise IsolatedRuntimeError("shutdown phase deadline expired")
+                self._command(
+                    "shutdown", timeout_seconds=min(
+                        SOCKET_SHUTDOWN_COMMAND_TIMEOUT_SECONDS, remaining,
+                    ), phase_deadline=shutdown_deadline,
+                )
+                remaining = shutdown_deadline - time.monotonic()
+                if remaining <= 0:
+                    raise IsolatedRuntimeError("shutdown phase deadline expired")
+                wait_timeout = min(20.0, remaining)
                 self.process.wait(timeout=wait_timeout)
         except (IsolatedRuntimeError, subprocess.TimeoutExpired):
             shutdown_error = True
             self._record_diagnostic("cleanup", status="failed", error="graceful shutdown failed")
-            if not self._terminate_child():
+            if not self._terminate_child(phase_deadline=shutdown_deadline):
                 self._record_diagnostic(
                     "cleanup", status="failed", error="child termination could not be verified",
                 )

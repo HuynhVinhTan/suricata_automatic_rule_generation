@@ -83,6 +83,8 @@ G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
+Final offline verification: focused G5 set **196 passed, 4 skipped** and full suite **846 passed, 55 skipped**. Compileall, diff whitespace check, and CLI help passed.
+
 ## Offline verification
 
 Focused VM1 isolation regressions: **21 passed**. Full offline suite: **784 passed, 51 skipped** (`PYTHONPATH=src python -m pytest -q`). `python -m compileall -q backend src scripts tests` and `git diff --check` both passed. These checks do not change the 300-second feasibility status or constitute runtime acceptance.
@@ -122,3 +124,36 @@ G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
 PR #5 remains OPEN/DRAFT/UNMERGED. This reconciliation does not authorize signing or execution.
+
+## Final admission integrity gate (2026-12-01)
+
+The final source patch defines `g5_frozen_execution_budget_v2`. It requires candidate/replay/attempt identities, effective YAML SHA256 and stats interval, exact six labelled probe hashes and packet counts, calculated per-probe replay timeouts, full 15-second observation windows, baseline ceilings, exact derived ACL operation counts and an ordered target/permission SHA256, active and post-rollback budgets, and a separate 120-second safety margin. Manifest verification rebuilds the entire object. New frozen runtime authorization requires the budget binding; historical authorization v1 remains verifiable for compatibility.
+
+The operator's Stage A is read-only and derives the future effective YAML from the supplied template and exact attempt ID. It verifies all six PCAP hashes against the replay attestation and computes counts from the exact bytes whose hash it checked. It compares effective config hash, effective stats interval and complete ACL plan to the signed manifest before namespace creation, ACL mutation or lifecycle approval. Stage B materializes and checks the admitted config and ACL plan, then records lifecycle approval. No concrete input-specific config hash or ACL count is asserted here because this code-only task did not generate a manifest from the frozen inputs.
+
+Preparation command and required inputs:
+
+```text
+PYTHONPATH=src python scripts/prepare_frozen_g5_budget.py --candidate <candidate.json> --replay-attestation <replay.json> --replay-public <replay.pub.pem> --isolated-yaml <isolated.yaml> --isolated-root <isolated-root> --attempt-id <attempt-id> --probe N1=<N1.pcap> --probe A1=<A1.pcap> --probe N2=<N2.pcap> --probe A2=<A2.pcap> --probe N3=<N3.pcap> --probe A3=<A3.pcap> --output <new-budget.json>
+```
+
+The output parent must exist; output must be new and outside the isolated root. The command only reads candidate, replay, public key, config and six PCAP inputs and writes the canonical manifest exclusively. It does not create runtime directories, ACLs, namespaces, processes, or VM connections.
+
+Syntax validation now has an explicit 60-second hard ceiling constrained by the outer authorization deadline. Shutdown and process termination share a 35-second phase deadline; socket and graceful/terminate/kill waits use only the remaining phase time. The final 120-second safety margin stays outside execution time but inside outer authorization admission.
+
+For the documented 821 packets (224/48/225/48/228/48), all twelve replay timeout estimates total 35.473 seconds at 150 packets/s plus five seconds per replay. The twelve complete observation windows total 180 seconds. A conservative active estimate including maximum baseline freshness, candidate reload, active ACL replacements and required rollback is 248.473 seconds, leaving 51.527 seconds under the fixed cap. Probe admission reserves each remaining baseline ceiling; a fresh EVE sample may finish that step sooner. The full 15-minute admission can reject a worst-case interval/path plan; the exact values must come from the prepared manifest. The previously recorded Owner-keypair and audit-ledger blockers remain unresolved. No Owner authorization, nonce, attempt, runtime, Suricata process, or PCAP replay was used.
+
+```text
+G5R4_BUDGET_MANIFEST_PASS=TRUE
+G5R4_CONFIG_BINDING_PASS=TRUE
+G5R4_PCAP_BUDGET_BINDING_PASS=TRUE
+G5R4_PRE_MUTATION_ADMISSION_PASS=TRUE
+G5R4_FAILURE_CLEANUP_PASS=TRUE
+G5R4_300S_ACTIVATION_FEASIBLE=TRUE
+OUTER_15M_EXPIRY_FEASIBLE=FALSE
+OWNER_KEYPAIR_PASS=BLOCKED
+AUDIT_CONTINUITY_PASS=BLOCKED
+G5R4_AUTHORIZATION_CREATED=FALSE
+G5R4_RUNTIME_ATTEMPT_STARTED=FALSE
+G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
+```

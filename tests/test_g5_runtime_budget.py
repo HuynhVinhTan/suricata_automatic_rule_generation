@@ -22,6 +22,30 @@ PROBES = [
     {"case": "N3", "label": "NORMAL", "packet_count": 228, "pcap_sha256": "5" * 64},
     {"case": "A3", "label": "ATTACK", "packet_count": 48, "pcap_sha256": "6" * 64},
 ]
+ACL_PLAN = {
+    "acl_target_count": 7, "acl_targets_sha256": "e" * 64, "runtime_output_count": 1,
+    "active_rules_replacements": 2, "initial_rules_replacements": 1,
+    "initial_rules_replacement_operations": 2, "initial_inspections": 7,
+    "initial_mutations": 7, "runtime_output_verifications": 2,
+    "active_rules_replacement_operations": 4, "restore_mutations": 7,
+    "restore_verifications": 7, "cleanup_operations": 14,
+    "total_operations": 36, "operation_timeout_seconds": 2,
+    "cleanup_seconds": 28, "total_seconds": 72,
+}
+
+
+def _build(api, *, probes=PROBES, interval=8, acl=ACL_PLAN, **overrides):
+    fields = {
+        "candidate_id": "c" * 64,
+        "replay_attestation_sha256": "a" * 64,
+        "attempt_id": "attempt-budget-test",
+        "isolated_config_sha256": "b" * 64,
+    }
+    fields.update(overrides)
+    return api.build_execution_budget_manifest(
+        probes, stats_interval_seconds=interval,
+        acl_operation_plan=acl, **fields,
+    )
 
 
 def test_replay_timeout_uses_exact_packet_count_plus_five_second_allowance():
@@ -32,21 +56,21 @@ def test_replay_timeout_uses_exact_packet_count_plus_five_second_allowance():
 
 def test_complete_budget_counts_all_twelve_baseline_waits_and_full_observations():
     api = _budget_api()
-    manifest = api.build_execution_budget_manifest(
-        PROBES,
-        stats_interval_seconds=8,
-        acl_operation_plan={"total_operations": 10, "cleanup_operations": 4},
-    )
+    manifest = _build(api)
 
     assert manifest["probe_counts"] == {"active": 6, "post_rollback": 6}
     assert manifest["phase_seconds"]["active_probes"] == pytest.approx(173.47333333333333)
     assert manifest["phase_seconds"]["post_rollback_probes"] == pytest.approx(173.47333333333333)
-    assert manifest["acl_total_seconds"] == 20
-    assert manifest["phase_seconds"]["acl_application_and_output_verification"] == 12
-    assert manifest["phase_seconds"]["acl_cleanup"] == 8
+    assert manifest["acl_total_seconds"] == 72
+    assert manifest["phase_seconds"]["acl_application_and_output_verification"] == 36
+    assert manifest["phase_seconds"]["acl_cleanup"] == 28
     assert manifest["phase_seconds"]["safety_margin"] == 120
+    assert manifest["safety_margin_seconds"] == 120
+    assert manifest["outer_authorization_budget_seconds"] == pytest.approx(
+        manifest["complete_execution_budget_seconds"] + 120,
+    )
     assert manifest["authorization_requirements"]["after_owner_signing_seconds"] == max(
-        720, manifest["complete_execution_budget_seconds"] + 60,
+        720, manifest["outer_authorization_budget_seconds"] + 60,
     )
 
 
@@ -54,7 +78,9 @@ def test_budget_rejects_an_incomplete_or_substituted_probe_cohort():
     with pytest.raises(_budget_error(), match="exact six-case"):
         _budget_api().build_execution_budget_manifest(
             PROBES[:-1], stats_interval_seconds=8,
-            acl_operation_plan={"total_operations": 10, "cleanup_operations": 4},
+            acl_operation_plan=ACL_PLAN, candidate_id="c" * 64,
+            replay_attestation_sha256="a" * 64, attempt_id="attempt-budget-test",
+            isolated_config_sha256="b" * 64,
         )
 
 
@@ -63,7 +89,9 @@ def test_budget_fails_closed_when_stats_interval_is_missing_or_invalid():
         with pytest.raises(_budget_error(), match="stats interval"):
             _budget_api().build_execution_budget_manifest(
                 PROBES, stats_interval_seconds=interval,
-                acl_operation_plan={"total_operations": 10, "cleanup_operations": 4},
+                acl_operation_plan=ACL_PLAN, candidate_id="c" * 64,
+                replay_attestation_sha256="a" * 64, attempt_id="attempt-budget-test",
+                isolated_config_sha256="b" * 64,
             )
 
 
@@ -72,7 +100,7 @@ def test_owner_signing_delay_must_leave_the_reviewed_execution_budget():
     expires = approved + timedelta(seconds=900)
     with pytest.raises(_budget_error(), match="after owner signing"):
         _budget_api().enforce_owner_signing_delay(
-            approved_at=approved, observed_at=approved + timedelta(seconds=200),
+        approved_at=approved, observed_at=approved + timedelta(seconds=200),
             expires_at=expires, complete_execution_budget_seconds=800,
         )
 
@@ -91,17 +119,58 @@ def test_budget_manifest_cannot_claim_more_than_fifteen_minute_authorization():
     with pytest.raises(_budget_error(), match="900-second"):
         _budget_api().build_execution_budget_manifest(
             PROBES, stats_interval_seconds=8,
-            acl_operation_plan={"total_operations": 1000, "cleanup_operations": 400},
+            acl_operation_plan={
+                "acl_target_count": 250, "acl_targets_sha256": "e" * 64, "runtime_output_count": 1,
+                "active_rules_replacements": 2, "initial_rules_replacements": 1,
+                "initial_rules_replacement_operations": 2, "initial_inspections": 250,
+                "initial_mutations": 250, "runtime_output_verifications": 2,
+                "active_rules_replacement_operations": 4, "restore_mutations": 250,
+                "restore_verifications": 250, "cleanup_operations": 500,
+                "total_operations": 1008, "operation_timeout_seconds": 2,
+                "cleanup_seconds": 1000, "total_seconds": 2016,
+            },
+            candidate_id="c" * 64, replay_attestation_sha256="a" * 64,
+            attempt_id="attempt-budget-test", isolated_config_sha256="b" * 64,
         )
 
 
 def test_budget_manifest_recalculation_rejects_claimed_total_or_acl_tampering():
     api = _budget_api()
-    manifest = api.build_execution_budget_manifest(
-        PROBES, stats_interval_seconds=8,
-        acl_operation_plan={"total_operations": 10, "cleanup_operations": 4},
-    )
+    manifest = _build(api)
     assert api.verify_execution_budget_manifest(manifest)
     tampered = dict(manifest)
     tampered["complete_execution_budget_seconds"] -= 1
     assert not api.verify_execution_budget_manifest(tampered)
+
+
+def test_budget_manifest_requires_acl_target_identity_digest():
+    acl = dict(ACL_PLAN, acl_targets_sha256="invalid")
+    with pytest.raises(_budget_error(), match="ACL target identity digest"):
+        _budget_api().build_execution_budget_manifest(
+            PROBES, stats_interval_seconds=8, acl_operation_plan=acl,
+            candidate_id="c" * 64,
+            replay_attestation_sha256="a" * 64,
+            attempt_id="attempt-budget-test",
+            isolated_config_sha256="b" * 64,
+        )
+
+
+def test_budget_requires_valid_effective_config_and_replay_hashes():
+    api = _budget_api()
+    for field, value in (
+        ("isolated_config_sha256", None),
+        ("isolated_config_sha256", "z" * 64),
+        ("replay_attestation_sha256", None),
+        ("replay_attestation_sha256", "a" * 63),
+    ):
+        with pytest.raises(api.BudgetError):
+            _build(api, **{field: value})
+
+
+def test_budget_rejects_malformed_probe_packet_count_and_pcaps():
+    api = _budget_api()
+    for key, value in (("packet_count", None), ("packet_count", True), ("packet_count", 0), ("pcap_sha256", "g" * 64)):
+        probes = [dict(probe) for probe in PROBES]
+        probes[0][key] = value
+        with pytest.raises(api.BudgetError):
+            _build(api, probes=probes)

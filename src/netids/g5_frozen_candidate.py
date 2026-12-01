@@ -533,17 +533,23 @@ def build_frozen_owner_authorization(
         "nonce": nonce,
     }
     if budget_manifest is not None:
-        from netids.g5_runtime_budget import budget_manifest_sha256
+        from netids.g5_runtime_budget import (
+            budget_manifest_sha256, verify_execution_budget_manifest,
+        )
         _require(isinstance(budget_manifest, dict), "execution budget manifest is required")
+        _require(verify_execution_budget_manifest(budget_manifest), "execution budget manifest is incomplete or invalid")
         _require(budget_manifest.get("candidate_id") == candidate["candidate_id"], "budget candidate mismatch")
         _require(budget_manifest.get("replay_attestation_sha256") == _digest(replay), "budget replay mismatch")
         _require(isinstance(budget_manifest.get("attempt_id"), str) and budget_manifest["attempt_id"], "budget attempt identity is missing")
         complete = budget_manifest.get("complete_execution_budget_seconds")
         _require(type(complete) in (int, float) and math.isfinite(complete) and complete > 0, "budget duration is invalid")
+        outer_budget = budget_manifest.get("outer_authorization_budget_seconds")
+        _require(type(outer_budget) in (int, float) and math.isfinite(outer_budget) and outer_budget >= complete, "outer budget duration is invalid")
         record.update({
             "attempt_id": budget_manifest["attempt_id"],
             "budget_manifest_sha256": budget_manifest_sha256(budget_manifest),
             "complete_execution_budget_seconds": float(complete),
+            "outer_authorization_budget_seconds": float(outer_budget),
         })
     signed = sign_record(record, owner_private_pem, owner_private_password, domain=FROZEN_OWNER_DOMAIN)
     if not verify_record(signed, owner_public_pem, domain=FROZEN_OWNER_DOMAIN):
@@ -579,10 +585,14 @@ def verify_frozen_owner_authorization(
         _require(expires > approved and expires > now and approved <= now + timedelta(minutes=5), "owner authorization expired or not yet valid")
         _require(expires - approved <= timedelta(minutes=15), "owner authorization window is too long")
         if authorization.get("schema_version") == FROZEN_OWNER_SCHEMA:
-            from netids.g5_runtime_budget import budget_manifest_sha256
+            from netids.g5_runtime_budget import (
+                budget_manifest_sha256, verify_execution_budget_manifest,
+            )
             _require(isinstance(budget_manifest, dict), "bound execution budget is required")
+            _require(verify_execution_budget_manifest(budget_manifest), "bound execution budget is incomplete or invalid")
             _require(authorization.get("budget_manifest_sha256") == budget_manifest_sha256(budget_manifest), "execution budget manifest mismatch")
             _require(authorization.get("complete_execution_budget_seconds") == budget_manifest.get("complete_execution_budget_seconds"), "execution budget duration mismatch")
+            _require(authorization.get("outer_authorization_budget_seconds") == budget_manifest.get("outer_authorization_budget_seconds"), "outer authorization budget mismatch")
             _require(authorization.get("attempt_id") == budget_manifest.get("attempt_id"), "execution budget attempt mismatch")
             _require(budget_manifest.get("candidate_id") == candidate.get("candidate_id"), "execution budget candidate mismatch")
             _require(budget_manifest.get("replay_attestation_sha256") == _digest(replay), "execution budget replay mismatch")

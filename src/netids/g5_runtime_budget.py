@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from datetime import datetime
 from typing import Iterable, Mapping
 
@@ -18,6 +19,9 @@ OBSERVATION_SECONDS = 15.0
 MAX_BASELINE_WAIT_SECONDS = 15.0
 ACL_SUBPROCESS_TIMEOUT_SECONDS = 2.0
 SAFETY_MARGIN_SECONDS = 120.0
+SYNTAX_VALIDATION_SECONDS = 60.0
+SHUTDOWN_PHASE_SECONDS = 35.0
+_SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 EXPECTED_PROBES = (
     ("N1", "NORMAL"), ("A1", "ATTACK"),
@@ -78,7 +82,7 @@ def enforce_owner_signing_delay(
 ) -> float:
     required = max(
         MIN_REMAINING_AFTER_OWNER_SIGN_SECONDS,
-        float(complete_execution_budget_seconds) + 60.0,
+        float(complete_execution_budget_seconds) + SAFETY_MARGIN_SECONDS + 60.0,
     )
     remaining = _remaining_at(approved_at, observed_at, expires_at, "post-sign observation")
     if remaining < required:
@@ -92,7 +96,7 @@ def enforce_runtime_prompt_delay(
 ) -> float:
     required = max(
         MIN_REMAINING_AFTER_RUNTIME_PROMPT_SECONDS,
-        float(complete_execution_budget_seconds),
+        float(complete_execution_budget_seconds) + SAFETY_MARGIN_SECONDS,
     )
     remaining = _remaining_at(approved_at, prompt_completed_at, expires_at, "runtime key prompt")
     if remaining < required:
@@ -110,6 +114,14 @@ def build_execution_budget_manifest(
     attempt_id: str | None = None,
     isolated_config_sha256: str | None = None,
 ) -> dict:
+    if not isinstance(candidate_id, str) or not _SHA256.fullmatch(candidate_id):
+        raise BudgetError("candidate ID must be a valid SHA256 identity")
+    if not isinstance(replay_attestation_sha256, str) or not _SHA256.fullmatch(replay_attestation_sha256):
+        raise BudgetError("replay attestation SHA256 is missing or invalid")
+    if not isinstance(attempt_id, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", attempt_id) or attempt_id in (".", ".."):
+        raise BudgetError("attempt identity is missing or invalid")
+    if not isinstance(isolated_config_sha256, str) or not _SHA256.fullmatch(isolated_config_sha256):
+        raise BudgetError("effective isolated configuration SHA256 is missing or invalid")
     if type(stats_interval_seconds) not in (int, float) or not math.isfinite(stats_interval_seconds) or stats_interval_seconds <= 0:
         raise BudgetError("effective Suricata stats interval is missing or invalid")
     baseline_wait = min(MAX_BASELINE_WAIT_SECONDS, float(stats_interval_seconds))
@@ -122,7 +134,7 @@ def build_execution_budget_manifest(
             raise BudgetError("budget requires the exact six-case signed cohort order")
         packets = probe.get("packet_count")
         digest = probe.get("pcap_sha256")
-        if type(packets) is not int or packets < 1 or not isinstance(digest, str) or len(digest) != 64:
+        if type(packets) is not int or packets < 1 or not isinstance(digest, str) or not _SHA256.fullmatch(digest):
             raise BudgetError(f"invalid frozen replay budget input for {case}")
         normalized.append({
             "case": case,
@@ -134,9 +146,59 @@ def build_execution_budget_manifest(
             "baseline_acquisition_seconds": baseline_wait,
         })
 
-    total_acl_operations = acl_operation_plan.get("total_operations")
-    cleanup_acl_operations = acl_operation_plan.get("cleanup_operations")
-    active_replace_ops = acl_operation_plan.get("active_rules_replacement_operations", 0)
+    acl_fields = {
+        "acl_target_count", "acl_targets_sha256", "runtime_output_count", "active_rules_replacements",
+        "initial_rules_replacements", "initial_rules_replacement_operations",
+        "initial_inspections", "initial_mutations", "runtime_output_verifications",
+        "active_rules_replacement_operations", "restore_mutations", "restore_verifications",
+        "cleanup_operations", "total_operations", "operation_timeout_seconds",
+        "cleanup_seconds", "total_seconds",
+    }
+    if not isinstance(acl_operation_plan, Mapping) or set(acl_operation_plan) != acl_fields:
+        raise BudgetError("exact ACL operation plan is missing fields")
+    if not isinstance(acl_operation_plan["acl_targets_sha256"], str) or not _SHA256.fullmatch(acl_operation_plan["acl_targets_sha256"]):
+        raise BudgetError("exact ACL target identity digest is missing or invalid")
+    time_fields = {"operation_timeout_seconds", "cleanup_seconds", "total_seconds"}
+    counts = [
+        acl_operation_plan[k] for k in acl_fields
+        if k not in time_fields | {"acl_targets_sha256"}
+    ]
+    if any(type(value) is not int or value < 0 for value in counts):
+        raise BudgetError("exact ACL operation plan contains invalid counts")
+    if acl_operation_plan["operation_timeout_seconds"] != ACL_SUBPROCESS_TIMEOUT_SECONDS:
+        raise BudgetError("ACL subprocess ceiling differs from the budget contract")
+    if any(
+        type(acl_operation_plan[field]) not in (int, float)
+        or not math.isfinite(acl_operation_plan[field])
+        for field in ("cleanup_seconds", "total_seconds")
+    ):
+        raise BudgetError("ACL operation plan duration is invalid")
+    target_count = acl_operation_plan["acl_target_count"]
+    output_count = acl_operation_plan["runtime_output_count"]
+    replacements = acl_operation_plan["active_rules_replacements"]
+    initial_replacements = acl_operation_plan["initial_rules_replacements"]
+    total_acl_operations = acl_operation_plan["total_operations"]
+    cleanup_acl_operations = acl_operation_plan["cleanup_operations"]
+    active_replace_ops = acl_operation_plan["active_rules_replacement_operations"]
+    expected_cleanup = 2 * target_count
+    expected_total = (
+        2 * target_count + 2 * output_count + 2 * replacements
+        + 2 * initial_replacements + expected_cleanup
+    )
+    if (
+        acl_operation_plan["initial_inspections"] != target_count
+        or acl_operation_plan["initial_mutations"] != target_count
+        or acl_operation_plan["runtime_output_verifications"] != 2 * output_count
+        or active_replace_ops != 2 * replacements
+        or acl_operation_plan["initial_rules_replacement_operations"] != 2 * initial_replacements
+        or acl_operation_plan["restore_mutations"] != target_count
+        or acl_operation_plan["restore_verifications"] != target_count
+        or cleanup_acl_operations != expected_cleanup
+        or total_acl_operations != expected_total
+        or acl_operation_plan["cleanup_seconds"] != expected_cleanup * ACL_SUBPROCESS_TIMEOUT_SECONDS
+        or acl_operation_plan["total_seconds"] != expected_total * ACL_SUBPROCESS_TIMEOUT_SECONDS
+    ):
+        raise BudgetError("ACL operation plan totals do not match its exact operation counts")
     if any(type(v) is not int or v < 0 for v in (total_acl_operations, cleanup_acl_operations, active_replace_ops)):
         raise BudgetError("exact ACL operation plan is missing or invalid")
     if cleanup_acl_operations > total_acl_operations or active_replace_ops > total_acl_operations:
@@ -157,7 +219,7 @@ def build_execution_budget_manifest(
     )
     phase_seconds = {
         "preflight_and_evidence": 30.0,
-        "syntax_validation": 60.0,
+        "syntax_validation": SYNTAX_VALIDATION_SECONDS,
         "binary_version": 20.0,
         "privilege_drop": 15.0,
         "socket_readiness": 10.0,
@@ -167,7 +229,7 @@ def build_execution_budget_manifest(
         "active_rules_acl_replacements": active_acl_seconds,
         "mandatory_rollback_and_verification": 15.0,
         "post_rollback_probes": one_probe_phase,
-        "shutdown_and_child_termination": 35.0,
+        "shutdown_and_child_termination": SHUTDOWN_PHASE_SECONDS,
         "acl_application_and_output_verification": acl_setup_seconds,
         "acl_cleanup": acl_cleanup_seconds,
         "production_after_snapshot": 30.0,
@@ -178,19 +240,22 @@ def build_execution_budget_manifest(
         "candidate_reload_and_verification", "active_probes",
         "active_rules_acl_replacements", "mandatory_rollback_and_verification",
     ))
-    complete_seconds = sum(phase_seconds.values())
+    complete_seconds = sum(
+        value for name, value in phase_seconds.items() if name != "safety_margin"
+    )
+    outer_required_seconds = complete_seconds + SAFETY_MARGIN_SECONDS
     owner_threshold = max(
-        MIN_REMAINING_AFTER_OWNER_SIGN_SECONDS, complete_seconds + 60.0,
+        MIN_REMAINING_AFTER_OWNER_SIGN_SECONDS, outer_required_seconds + 60.0,
     )
     runtime_threshold = max(
-        MIN_REMAINING_AFTER_RUNTIME_PROMPT_SECONDS, complete_seconds,
+        MIN_REMAINING_AFTER_RUNTIME_PROMPT_SECONDS, outer_required_seconds,
     )
     if activation_seconds > 300.0:
         raise BudgetError("active phase budget exceeds the 300-second activation cap")
     if owner_threshold > MAX_OWNER_AUTHORIZATION_SECONDS:
         raise BudgetError("complete budget exceeds the 900-second authorization admission limit")
     return {
-        "schema_version": "g5_frozen_execution_budget_v1",
+        "schema_version": "g5_frozen_execution_budget_v2",
         "candidate_id": candidate_id,
         "replay_attestation_sha256": replay_attestation_sha256,
         "attempt_id": attempt_id,
@@ -206,6 +271,8 @@ def build_execution_budget_manifest(
         "phase_seconds": phase_seconds,
         "activation_window_seconds": activation_seconds,
         "complete_execution_budget_seconds": complete_seconds,
+        "safety_margin_seconds": SAFETY_MARGIN_SECONDS,
+        "outer_authorization_budget_seconds": outer_required_seconds,
         "authorization_requirements": {
             "authorization_ttl_seconds": MAX_OWNER_AUTHORIZATION_SECONDS,
             "after_owner_signing_seconds": owner_threshold,
@@ -218,7 +285,7 @@ def build_execution_budget_manifest(
 
 def verify_execution_budget_manifest(manifest: Mapping) -> bool:
     """Recalculate every phase from the declared frozen inputs and operation plan."""
-    if not isinstance(manifest, Mapping) or manifest.get("schema_version") != "g5_frozen_execution_budget_v1":
+    if not isinstance(manifest, Mapping) or manifest.get("schema_version") != "g5_frozen_execution_budget_v2":
         return False
     try:
         rebuilt = build_execution_budget_manifest(

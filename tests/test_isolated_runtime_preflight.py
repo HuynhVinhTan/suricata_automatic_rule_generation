@@ -17,7 +17,7 @@ import yaml
 from netids import isolated_suricata_runtime as runtime_module
 from netids.isolated_suricata_runtime import (
     IsolatedSuricataRuntime, IsolatedRuntimeError, is_verified_vm1_host,
-    validate_unix_socket_path,
+    plan_effective_runtime_configuration, validate_unix_socket_path,
 )
 from netids.privilege_separation import PrivilegeSeparationError
 from netids.latency import LatencyTrace
@@ -38,10 +38,60 @@ def _test_budget(attempt_id):
     ]
     return build_execution_budget_manifest(
         probes, stats_interval_seconds=8,
-        acl_operation_plan={"total_operations": 10, "cleanup_operations": 4},
-        candidate_id="candidate-test", replay_attestation_sha256="a" * 64,
+        acl_operation_plan={
+            "acl_target_count": 7, "acl_targets_sha256": "e" * 64, "runtime_output_count": 1,
+            "active_rules_replacements": 2, "initial_rules_replacements": 1,
+            "initial_rules_replacement_operations": 2, "initial_inspections": 7,
+            "initial_mutations": 7, "runtime_output_verifications": 2,
+            "active_rules_replacement_operations": 4, "restore_mutations": 7,
+            "restore_verifications": 7, "cleanup_operations": 14,
+            "total_operations": 36, "operation_timeout_seconds": 2,
+            "cleanup_seconds": 28.0, "total_seconds": 72.0,
+        },
+        candidate_id="c" * 64, replay_attestation_sha256="a" * 64,
         attempt_id=attempt_id, isolated_config_sha256="b" * 64,
     )
+
+
+def _admission_fixture(tmp_path, monkeypatch):
+    monkeypatch.setattr("netids.isolated_suricata_runtime.validate_unix_socket_path", lambda path: path)
+    root = tmp_path / "admission-root"
+    root.mkdir()
+    config = root / "isolated.yaml"
+    config.write_text(
+        "af-packet:\n  - interface: lo\n"
+        "outputs:\n  - eve-log:\n      enabled: true\n      filename: eve.json\n      types: [alert]\n"
+        "stats:\n  interval: 8\n", encoding="utf-8",
+    )
+    probes = []
+    specs = []
+    replay_probes = []
+    for case, label in (("N1", "NORMAL"), ("A1", "ATTACK"), ("N2", "NORMAL"), ("A2", "ATTACK"), ("N3", "NORMAL"), ("A3", "ATTACK")):
+        path = tmp_path / f"{case}.pcap"
+        content = (
+            struct.pack("<IHHIIII", 0xA1B2C3D4, 2, 4, 0, 0, 65535, 1)
+            + struct.pack("<IIII", 1, 0, 1, 1) + b"x"
+        )
+        path.write_bytes(content)
+        digest = hashlib.sha256(content).hexdigest()
+        replay_probes.append({"case": case, "label": label, "scenario": case.lower(), "pcap_sha256": digest})
+        probes.append({"case": case, "label": label, "packet_count": 1, "pcap_sha256": digest})
+        specs.append(f"{case}={path}")
+    replay = {"probe_plan": replay_probes}
+    plan = plan_effective_runtime_configuration(config, root=root, attempt_id="attempt-admission")
+    budget = build_execution_budget_manifest(
+        probes, stats_interval_seconds=8, acl_operation_plan=plan["acl_operation_plan"],
+        candidate_id="c" * 64,
+        replay_attestation_sha256=operate_frozen_rst_once._digest(replay),
+        attempt_id="attempt-admission",
+        isolated_config_sha256=plan["effective_config_sha256"],
+    )
+    return {
+        "candidate": {"candidate_id": "c" * 64}, "replay": replay,
+        "budget_manifest": budget, "probe_specs": specs,
+        "isolated_yaml": config, "isolated_root": root,
+        "attempt_id": "attempt-admission",
+    }
 from scripts import operate_frozen_rst_once
 from netids.lifecycle_ed25519 import generate_encrypted_keypair
 
@@ -352,6 +402,140 @@ def test_attempt_namespace_rewrites_effective_config_without_touching_template(t
     assert effective["unix-command"]["filename"] == str(runtime.socket_path)
     assert runtime.config.is_relative_to(runtime.attempt_root)
     assert runtime.diagnostic_path.is_relative_to(runtime.attempt_root)
+
+
+def test_pure_runtime_plan_binds_effective_config_and_acl_without_namespace_mutation(tmp_path, monkeypatch):
+    monkeypatch.setattr("netids.isolated_suricata_runtime.validate_unix_socket_path", lambda path: path)
+    root = tmp_path / "isolated"
+    root.mkdir()
+    template = root / "isolated.yaml"
+    template.write_text(
+        "af-packet:\n  - interface: lo\n"
+        "outputs:\n  - eve-log:\n      enabled: true\n      filename: eve.json\n      types: [alert]\n"
+        "stats:\n  interval: 8\n",
+        encoding="utf-8",
+    )
+
+    plan = plan_effective_runtime_configuration(
+        template, root=root, attempt_id="attempt-pure-plan",
+    )
+
+    assert plan["stats_interval_seconds"] == 8.0
+    assert len(plan["effective_config_sha256"]) == 64
+    assert plan["acl_operation_plan"]["total_operations"] > 0
+    assert not plan["attempt_root"].exists()
+
+
+def test_failure_without_runtime_reports_cleanup_only_when_attempt_is_absent(tmp_path):
+    absent = tmp_path / "attempts" / "attempt-absent"
+    state = operate_frozen_rst_once._cleanup_state_without_runtime(absent)
+    assert state == {
+        "process_stopped": True, "artifacts_removed": True,
+        "cleanup_verified": True, "cleanup_status": "not_needed",
+    }
+
+    partial = tmp_path / "attempts" / "attempt-partial"
+    (partial / "runtime").mkdir(parents=True)
+    state = operate_frozen_rst_once._cleanup_state_without_runtime(partial)
+    assert state["process_stopped"] is False
+    assert state["artifacts_removed"] is False
+    assert state["cleanup_verified"] is False
+    assert state["cleanup_status"] == "failed"
+
+
+def test_admission_binds_actual_pcaps_effective_config_stats_and_acl_plan(tmp_path, monkeypatch):
+    values = _admission_fixture(tmp_path, monkeypatch)
+
+    admitted = operate_frozen_rst_once._plan_frozen_runtime_admission(**values)
+
+    assert len(admitted["probe_plan"]) == 6
+    assert admitted["stats_interval_seconds"] == 8.0
+    assert admitted["effective_config_sha256"] == values["budget_manifest"]["isolated_config_sha256"]
+    assert admitted["acl_operation_plan"] == values["budget_manifest"]["acl_operation_plan"]
+    assert not (values["isolated_root"] / "attempts" / values["attempt_id"]).exists()
+
+
+@pytest.mark.parametrize("tamper", ["config_hash", "stats_interval", "acl_plan", "packet_count", "label", "pcap_hash", "replay_hash"])
+def test_admission_rejects_any_signed_input_mismatch(tmp_path, monkeypatch, tamper):
+    values = _admission_fixture(tmp_path, monkeypatch)
+    manifest = values["budget_manifest"]
+    if tamper == "config_hash":
+        manifest["isolated_config_sha256"] = "d" * 64
+    elif tamper == "stats_interval":
+        manifest["stats_interval_seconds"] = 9.0
+    elif tamper == "acl_plan":
+        manifest["acl_operation_plan"] = dict(manifest["acl_operation_plan"], acl_target_count=99)
+    elif tamper == "packet_count":
+        manifest["probes"][0]["packet_count"] = 2
+    elif tamper == "label":
+        manifest["probes"][0]["label"] = "ATTACK"
+    elif tamper == "pcap_hash":
+        values["probe_specs"][0] = values["probe_specs"][0].replace("N1=", "N1=")
+        path = Path(values["probe_specs"][0].split("=", 1)[1])
+        path.write_bytes(path.read_bytes() + b"tamper")
+    elif tamper == "replay_hash":
+        manifest["replay_attestation_sha256"] = "e" * 64
+    with pytest.raises(OperationError):
+        operate_frozen_rst_once._plan_frozen_runtime_admission(**values)
+
+
+def test_failed_stage_a_admission_precedes_namespace_and_lifecycle(tmp_path, monkeypatch):
+    monkeypatch.setattr("netids.isolated_suricata_runtime.validate_unix_socket_path", lambda path: path)
+    root = tmp_path / "isolated"
+    root.mkdir()
+    attempt_id = "attempt-stage-a"
+    attempt_root = root / "attempts" / attempt_id
+    candidate = {"candidate_id": "c" * 64, "run_id": "stage-a"}
+    replay = {"probe_plan": []}
+    approved = datetime.now(timezone.utc)
+    owner = {
+        "runtime_id": operate_frozen_rst_once.RUNTIME_ID,
+        "target_vm": operate_frozen_rst_once.VM1_HOST,
+        "interface": "lo", "isolated_root": str(root.resolve()),
+        "approved_at": approved.isoformat(),
+        "expires_at": (approved + timedelta(minutes=15)).isoformat(),
+    }
+    items = iter((candidate, replay, owner))
+    for name in ("replay.pub", "owner.pub", "runtime.pub"):
+        (tmp_path / name).write_bytes(b"test-key")
+    audit_path = root / "audit" / "owner-once.jsonl"
+    failure_path = attempt_root / "failure.json"
+    lifecycle_calls = []
+
+    monkeypatch.setattr(operate_frozen_rst_once, "is_verified_vm1_host", lambda: True)
+    monkeypatch.setattr(operate_frozen_rst_once, "require_root_operator_if_supported", lambda: None)
+    monkeypatch.setattr(operate_frozen_rst_once, "_read_json", lambda _path: next(items))
+    monkeypatch.setattr(operate_frozen_rst_once, "verify_frozen_candidate", lambda *_args: {})
+    monkeypatch.setattr(operate_frozen_rst_once, "verify_frozen_replay_attestation", lambda *_args: True)
+    monkeypatch.setattr(operate_frozen_rst_once, "verify_frozen_owner_authorization", lambda *_args, **_kwargs: True)
+    monkeypatch.setattr(
+        operate_frozen_rst_once, "_plan_frozen_runtime_admission",
+        lambda **_kwargs: (_ for _ in ()).throw(OperationError("Stage A denied")),
+    )
+    monkeypatch.setattr(
+        operate_frozen_rst_once, "RuleLifecycle",
+        lambda *_args, **_kwargs: lifecycle_calls.append("lifecycle"),
+    )
+    monkeypatch.setattr(
+        operate_frozen_rst_once, "IsolatedSuricataRuntime",
+        lambda *_args, **_kwargs: lifecycle_calls.append("runtime"),
+    )
+
+    with pytest.raises(OperationError, match="Stage A denied"):
+        operate_frozen_rst_once.execute_frozen_once(
+            candidate_file=tmp_path / "candidate.json", replay_file=tmp_path / "replay.json",
+            owner_file=tmp_path / "owner.json", replay_public_file=tmp_path / "replay.pub",
+            owner_public_file=tmp_path / "owner.pub", runtime_public_file=tmp_path / "runtime.pub",
+            production_yaml=tmp_path / "prod.yaml", production_rules=tmp_path / "prod.rules",
+            isolated_yaml=tmp_path / "isolated.yaml", isolated_root=root,
+            attempt_id=attempt_id, probe_specs=[], audit_path=audit_path,
+            failure_path=failure_path, runtime_private_pem=b"private",
+            runtime_private_password=b"password", budget_manifest=_test_budget(attempt_id),
+        )
+
+    assert lifecycle_calls == []
+    assert not attempt_root.exists()
+    assert not audit_path.exists()
 
 
 def test_attempt_namespace_refuses_reuse_and_preserves_prior_attempt(tmp_path, monkeypatch):
@@ -745,6 +929,9 @@ def test_failed_frozen_attempt_records_failure_cleanup_rollback_and_production_s
         def shutdown(self):
             return True
 
+        def prepare_attempt(self):
+            return None
+
     monkeypatch.setattr(operate_frozen_rst_once, "is_verified_vm1_host", lambda: True)
     monkeypatch.setattr(operate_frozen_rst_once, "_read_json", lambda _path: next(values))
     monkeypatch.setattr(operate_frozen_rst_once, "verify_frozen_candidate", lambda *args: {})
@@ -757,6 +944,10 @@ def test_failed_frozen_attempt_records_failure_cleanup_rollback_and_production_s
         dict(replay["probe_plan"][1], path=tmp_path / "normal.pcap"),
     ]
     monkeypatch.setattr(operate_frozen_rst_once, "_probe_paths", lambda *args: probe_paths)
+    monkeypatch.setattr(
+        operate_frozen_rst_once, "_plan_frozen_runtime_admission",
+        lambda **_kwargs: {"probe_plan": probe_paths},
+    )
     monkeypatch.setattr(operate_frozen_rst_once, "production_snapshot", lambda *args, **kwargs: {"state": "same"})
     monkeypatch.setattr(operate_frozen_rst_once, "RuleLifecycle", LifecycleProbe)
     monkeypatch.setattr(operate_frozen_rst_once, "IsolatedSuricataRuntime", RuntimeProbe)
@@ -1151,6 +1342,10 @@ def test_frozen_runtime_keypair_is_checked_before_lifecycle_side_effects(monkeyp
     monkeypatch.setattr(operate_frozen_rst_once, "production_snapshot", lambda *args, **kwargs: {"production_rules_sha256": "b" * 64})
     monkeypatch.setattr(operate_frozen_rst_once, "_require_candidate_baseline", lambda *args: None)
     monkeypatch.setattr(operate_frozen_rst_once, "_probe_paths", lambda *args: [])
+    monkeypatch.setattr(
+        operate_frozen_rst_once, "_plan_frozen_runtime_admission",
+        lambda **_kwargs: {"probe_plan": []},
+    )
     monkeypatch.setattr(
         operate_frozen_rst_once,
         "RuleLifecycle",

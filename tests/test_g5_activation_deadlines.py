@@ -44,6 +44,18 @@ def test_outer_attempt_deadline_maps_signed_expiry_once_to_monotonic_time():
     assert remaining == 90.0
 
 
+def test_active_plan_reserves_baseline_ceiling_for_each_remaining_probe():
+    runtime = object.__new__(IsolatedSuricataRuntime)
+    runtime.probe_plan = [{"case": "N1"}, {"case": "A1"}, {"case": "N2"}]
+    calls = []
+    runtime._probe_budget_seconds = lambda probe: (
+        calls.append((probe["case"], True)) or 20.0
+    )
+
+    assert runtime._activation_plan_seconds(start_index=1) == 40.0
+    assert calls == [("A1", True), ("N2", True)]
+
+
 def test_expired_authorization_cannot_create_a_monotonic_deadline():
     started_at = datetime(2026, 11, 30, 10, 0, tzinfo=timezone.utc)
     authorization = {
@@ -90,6 +102,7 @@ def test_outer_deadline_rejects_authorization_lifetime_over_fifteen_minutes():
 def test_activation_clock_uses_monotonic_deadline_separate_from_outer_deadline(monkeypatch):
     runtime = object.__new__(IsolatedSuricataRuntime)
     runtime.deadline_monotonic = 2000.0
+    runtime.signed_activation_budget_seconds = 300.0
     runtime.activation_window_started_monotonic = None
     runtime.activation_window_deadline_monotonic = None
     runtime.activation_window_ended_monotonic = None
@@ -110,6 +123,7 @@ def test_activation_clock_uses_monotonic_deadline_separate_from_outer_deadline(m
 def test_wall_clock_jump_does_not_extend_activation_deadline(monkeypatch):
     runtime = object.__new__(IsolatedSuricataRuntime)
     runtime.deadline_monotonic = 2000.0
+    runtime.signed_activation_budget_seconds = 300.0
     runtime.activation_window_started_monotonic = None
     runtime.activation_window_deadline_monotonic = None
     runtime.activation_window_ended_monotonic = None
@@ -152,7 +166,7 @@ def _one_packet_pcap(path):
     return hashlib.sha256(content).hexdigest()
 
 
-def test_120_second_syntax_validation_uses_outer_clock_without_starting_activation(
+def test_60_second_syntax_validation_uses_phase_and_outer_deadlines_without_activation(
     monkeypatch, tmp_path,
 ):
     pcap = tmp_path / "attack.pcap"
@@ -170,13 +184,15 @@ def test_120_second_syntax_validation_uses_outer_clock_without_starting_activati
     monkeypatch.setattr(runtime_module.time, "monotonic", lambda: clock["value"])
 
     def validate(*_args, **_kwargs):
-        clock["value"] += 120.0
+        assert _kwargs["timeout"] == 60.0
+        assert _kwargs["deadline_monotonic"] == 70.0
+        clock["value"] += 60.0
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(runtime_module, "_run", validate)
     assert runtime._validate_impl('alert tcp any any -> any any (sid:9103005; rev:1;)') is True
 
-    assert clock["value"] == 130.0
+    assert clock["value"] == 70.0
     assert runtime.activation_window_started_monotonic is None
 
 
@@ -255,7 +271,7 @@ def test_insufficient_measured_rollback_reserve_fails_before_activation(monkeypa
     runtime._record_diagnostic = lambda *args, **kwargs: None
     monkeypatch.setattr(runtime_module.time, "monotonic", lambda: 100.0)
 
-    with pytest.raises(IsolatedRuntimeError, match="insufficient activation"):
+    with pytest.raises(IsolatedRuntimeError, match="rollback budget|insufficient activation"):
         runtime._ensure_activation_budget()
 
     assert runtime.activation_window_started_monotonic is None
@@ -267,6 +283,7 @@ def test_candidate_reload_budget_uses_socket_command_timeout_ceiling(monkeypatch
     runtime = object.__new__(IsolatedSuricataRuntime)
     runtime.deadline_monotonic = 1000.0
     runtime._configured_stats_interval = lambda: 8.0
+    runtime.signed_activation_budget_seconds = 300.0
     runtime.rollback_reserve_seconds = 5.0
     runtime.rollback_reload_samples = (0.2, 0.3, 0.4)
     runtime.require_rollback_calibration = False
@@ -354,3 +371,47 @@ def test_child_termination_wait_is_bounded_by_outer_authorization_deadline(monke
     assert runtime._terminate_child() is True
     assert runtime.process.calls[0] == "terminate"
     assert runtime.process.calls[1] == pytest.approx(0.25)
+
+
+def test_shutdown_worst_case_is_one_combined_35_second_phase(monkeypatch, tmp_path):
+    runtime = object.__new__(IsolatedSuricataRuntime)
+    runtime.deadline_monotonic = 1000.0
+    class Child:
+        def __init__(self):
+            self.calls = []
+            self.stopped = False
+
+        def poll(self):
+            return 0 if self.stopped else None
+
+        def wait(self, *, timeout):
+            self.calls.append(("wait", timeout))
+            if sum(item[0] == "wait" for item in self.calls) < 3:
+                raise runtime_module.subprocess.TimeoutExpired("suricata", timeout)
+            self.stopped = True
+
+        def terminate(self):
+            self.calls.append(("terminate", None))
+
+        def kill(self):
+            self.calls.append(("kill", None))
+
+    runtime.process = Child()
+    runtime.pidfile = tmp_path / "suricata.pid"
+    runtime.socket_path = tmp_path / "suricata.socket"
+    runtime.active_rules = tmp_path / "active.rules"
+    runtime._record_diagnostic = lambda *args, **kwargs: None
+    runtime._close_process_output = lambda: {"stdout": "", "stderr": ""}
+    runtime._command = lambda command, **kwargs: calls.append((command, kwargs))
+    calls = []
+    monkeypatch.setattr(runtime_module.time, "monotonic", lambda: 100.0)
+
+    assert runtime.shutdown() is False
+
+    assert calls[0][0] == "shutdown"
+    assert calls[0][1]["timeout_seconds"] == 5.0
+    assert calls[0][1]["phase_deadline"] == 135.0
+    assert runtime.process.calls == [
+        ("wait", 20.0), ("terminate", None), ("wait", 5.0),
+        ("kill", None), ("wait", 5.0),
+    ]

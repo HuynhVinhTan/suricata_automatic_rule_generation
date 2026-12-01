@@ -19,6 +19,7 @@ from netids.g5_frozen_candidate import (
     verify_frozen_runtime_result,
     _digest,
 )
+from netids.g5_runtime_budget import build_execution_budget_manifest
 from netids.lifecycle_ed25519 import generate_encrypted_keypair, private_key_matches_public, public_key_fingerprint, sign_record
 from netids.latency import LatencyTrace
 from netids.rule_lifecycle import RuleLifecycle
@@ -559,12 +560,24 @@ def test_frozen_bridge_owner_contract_reaches_real_lifecycle(tmp_path, monkeypat
         candidate, replay, owner, replay_public, owner_public, runtime_public,
         now=datetime.now(timezone.utc) + timedelta(hours=1),
     ) is False
-    budget = {
-        "candidate_id": candidate["candidate_id"],
-        "replay_attestation_sha256": _digest(replay),
-        "attempt_id": "attempt-budget-test",
-        "complete_execution_budget_seconds": 810.0,
-    }
+    budget = build_execution_budget_manifest(
+        [dict(next(p for p in replay["probe_plan"] if p["case"] == case), packet_count=1)
+         for case in ("N1", "A1", "N2", "A2", "N3", "A3")],
+        stats_interval_seconds=8,
+        acl_operation_plan={
+            "acl_target_count": 7, "acl_targets_sha256": "e" * 64, "runtime_output_count": 1,
+            "active_rules_replacements": 2, "initial_rules_replacements": 1,
+            "initial_rules_replacement_operations": 2, "initial_inspections": 7,
+            "initial_mutations": 7, "runtime_output_verifications": 2,
+            "active_rules_replacement_operations": 4, "restore_mutations": 7,
+            "restore_verifications": 7, "cleanup_operations": 14,
+            "total_operations": 36, "operation_timeout_seconds": 2,
+            "cleanup_seconds": 28.0, "total_seconds": 72.0,
+        },
+        candidate_id=candidate["candidate_id"],
+        replay_attestation_sha256=_digest(replay),
+        attempt_id="attempt-budget-test", isolated_config_sha256="b" * 64,
+    )
     bound = build_frozen_owner_authorization(
         candidate, replay, replay_public_pem=replay_public,
         owner_private_pem=owner_private, owner_private_password=b"owner-password",
