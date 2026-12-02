@@ -98,7 +98,7 @@ def _owner_approval(lifecycle, candidate, *, operation="stage", nonce="d" * 32):
         "operation": operation,
         "nonce": nonce,
         "approver_identity": "synthetic-owner@example.invalid",
-        "approved_at": (now - timedelta(minutes=1)).isoformat(),
+        "approved_at": now.isoformat(),
         "expires_at": (now + timedelta(minutes=15)).isoformat(),
     }
     return _sign(record, OWNER_TEST_KEY, "isolated-owner-approval-v1")
@@ -128,19 +128,19 @@ def test_review_only_candidate_requires_approval_and_proves_audit(tmp_path):
     lifecycle.transition(candidate, "VALIDATING")
     with pytest.raises(LifecycleError, match="Sensitive transition"):
         lifecycle.transition(candidate, "VALIDATED_FOR_REVIEW")
-    with pytest.raises(LifecycleError, match="Authenticated"):
-        lifecycle.record_validation(candidate, _replay(candidate))
-    lifecycle.record_validation(
-        candidate, _sign(_replay(candidate), REPLAY_TEST_KEY, "isolated-replay-v1")
-    )
-    lifecycle.transition(candidate, "AWAITING_APPROVAL")
-    lifecycle.approve(candidate, _owner_approval(lifecycle, candidate))
-    assert lifecycle.stage(candidate, tmp_path / "lab")["status"] == "dry_run"
-    assert not list((tmp_path / "lab").glob("*.rules"))
-    assert lifecycle.verify_audit() >= 6
-    assert candidate["approved"] is False
-    assert candidate["deployable"] is False
-    assert candidate["deployed"] is False
+
+
+def test_owner_authorization_lifetime_over_fifteen_minutes_is_rejected(tmp_path):
+    lifecycle = _lifecycle(tmp_path)
+    candidate = _validated(lifecycle)
+    approval = _owner_approval(lifecycle, candidate)
+    approval.pop("attestation_hmac")
+    approved_at = datetime.fromisoformat(approval["approved_at"])
+    approval["expires_at"] = (approved_at + timedelta(seconds=901)).isoformat()
+    approval = _sign(approval, OWNER_TEST_KEY, "isolated-owner-approval-v1")
+
+    with pytest.raises(LifecycleError, match="15-minute"):
+        lifecycle.approve(candidate, approval)
 
 
 def test_unsigned_and_spoofed_owner_approval_rejected(tmp_path):

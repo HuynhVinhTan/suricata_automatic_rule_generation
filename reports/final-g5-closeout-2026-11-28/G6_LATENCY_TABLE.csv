@@ -1,0 +1,54 @@
+stage,definition,source_artifact,session_id,timing_boundary,unit,status,sample_size,duration_or_summary
+capture_start,Start of packet collection,backend/pcap_capture.py metadata,NOT_AVAILABLE,NOT_AVAILABLE,monotonic_or_utc,NOT_MEASURED,0,NOT_MEASURED
+capture_sealing,PCAP close and immutable manifest seal,backend/pcap_capture.py and handoff artifacts,NOT_AVAILABLE,NOT_AVAILABLE,monotonic_or_utc,NOT_MEASURED,0,NOT_MEASURED
+handoff_transport,VM1 sealed bundle send to VM3 receipt,backend/pcap_handoff.py sent receipt,NOT_AVAILABLE,No verified cross-host clock correlation,seconds,NOT_MEASURED,0,NOT_MEASURED
+handoff_receipt,VM3 receipt completion,backend/pcap_handoff.py done receipt,NOT_AVAILABLE,No paired monotonic trace,seconds,NOT_MEASURED,0,NOT_MEASURED
+worker_queue,Receipt ready to worker start,VM3 worker ledger,NOT_AVAILABLE,No normalized queue boundaries,seconds,NOT_MEASURED,0,NOT_MEASURED
+worker_processing,Worker start through completion,Historical pipeline report,NOT_AVAILABLE,Current full run trace absent,milliseconds,NOT_MEASURED,0,NOT_MEASURED
+feature_extraction,PCAP feature extraction stage,lineage-new-generated-20261112-04 latency trace,lineage-new-generated-20261112-04,Within-process monotonic stage,ms,MEASURED_HISTORICAL,1,113.483
+model_inference,Frozen IF/AE inference stage,lineage-new-generated-20261112-04 latency trace,lineage-new-generated-20261112-04,Within-process monotonic stage,ms,MEASURED_HISTORICAL,1,1602.986
+hybrid_evidence,Port diversity handshake and full Hybrid evidence extraction,lineage-new-generated-20261112-04 report,lineage-new-generated-20261112-04,Individual source trace has values but sanitized report omits them,ms,NOT_MEASURED,0,NOT_MEASURED
+hybrid_decision_only,Narrow legacy RST/Hybrid decision call,lineage-new-generated-20261112-04 report,lineage-new-generated-20261112-04,Within-process monotonic decision call,ms,MEASURED_HISTORICAL,1,0.023
+candidate_generation,Rule generation and artifact write,lineage-new-generated-20261112-04 report,lineage-new-generated-20261112-04,Within-process monotonic stage,ms,MEASURED_HISTORICAL,1,7.559
+candidate_validation,Local artifact and hash validation,lineage-new-generated-20261112-04 report,lineage-new-generated-20261112-04,Within-process monotonic stage,ms,MEASURED_HISTORICAL,1,0.187
+suricata_syntax,Native Suricata syntax verification,Historical syntax report,NOT_AVAILABLE,Duration not retained in accessible report,ms,NOT_MEASURED,0,NOT_MEASURED
+native_readiness_status,Non-live Suricata 8.0.3 readiness status,Owner-supplied readiness report,NOT_TIMED,Validation outcome only,validation_result,PASS_OWNER_SUPPLIED,1,Report SHA256 3e2f456ecc74f1cec81a9f2f34cf331d4c1812c780105025f3c8ca8de37324c8; duration not supplied
+owner_approval_wait,Human review interval,No fresh authorization,NOT_AVAILABLE,Human time separate from automated latency,seconds,NOT_MEASURED,0,NOT_MEASURED
+runtime_startup,Suricata isolated child startup and privilege drop,G5R4 diagnostics referenced in frozen manifest,G5R4 terminal failed,Raw diagnostics unavailable locally,ms,NOT_MEASURED,0,NOT_MEASURED
+active_probes,Per-case loopback replay and probe observation,G5R4 runtime evidence referenced in frozen manifest,G5R4 terminal failed,Raw per-probe trace unavailable locally,ms,NOT_MEASURED,0,NOT_MEASURED
+rollback,Isolated rollback and reload,G5R4 diagnostics referenced in frozen manifest,G5R4 terminal failed,Raw diagnostics unavailable locally,ms,NOT_MEASURED,0,NOT_MEASURED
+post_rollback_probes,Per-case post-rollback observation,G5R4 runtime evidence referenced in frozen manifest,G5R4 terminal failed,Raw per-probe trace unavailable locally,ms,NOT_MEASURED,0,NOT_MEASURED
+cleanup,Child termination and ACL cleanup,G5R4 diagnostics referenced in frozen manifest,G5R4 terminal failed,Raw diagnostics unavailable locally,ms,NOT_MEASURED,0,NOT_MEASURED
+production_state_check,Production before/after equality snapshot,G5R4 evidence referenced in frozen manifest,G5R4 terminal failed,No current VM snapshot,ms,NOT_MEASURED,0,NOT_MEASURED
+eve_to_ledger,EVE event timestamp to ledger commit timestamp,docs/final-showcase-packet-evidence-2026-11-13.md,Historical VM3 aggregate,Same-host timestamp difference,s,MEASURED_HISTORICAL,607,"min=31.033256; median=235.973714; p95=303.697609; max=358.519941"
+g5r8p1_attempt_elapsed,Complete attempt elapsed,/home/tanhv/suricata-rule-review/isolated-lifecycle-9103005/attempts/g5r8p1/failure/sid9103005-runtime-failure.json,g5r8p1,Unsigned failure report elapsed value; not end-to-end T0-T11,s,MEASURED_UNSIGNED_FAILURE_REPORT,1,206.73404615197796
+g5r8p1_runtime_startup,Runtime startup to ready,/home/tanhv/suricata-rule-review/isolated-lifecycle-9103005/attempts/g5r8p1/logs/runtime-diagnostics.jsonl,g5r8p1,Unix boundaries supplied; elapsed derived from ready minus start,s,MEASURED_UNSIGNED_FAILURE_REPORT,1,0.683759
+g5r8p1_activation_window,Isolated activation elapsed duration,/home/tanhv/suricata-rule-review/isolated-lifecycle-9103005/attempts/g5r8p1/failure/sid9103005-runtime-failure.json,g5r8p1,Owner-supplied elapsed value; UTC window supplied,s,MEASURED_UNSIGNED_FAILURE_REPORT,1,103.80495759597397
+g5r8p1_candidate_validation,Candidate validation stage,Embedded unsigned latency trace,g5r8p1,Monotonic stage elapsed,ms,MEASURED_UNSIGNED_FAILURE_REPORT,1,0.350
+g5r8p1_replay_attestation,Replay attestation stage,Embedded unsigned latency trace,g5r8p1,Monotonic stage elapsed,ms,MEASURED_UNSIGNED_FAILURE_REPORT,1,0.869
+g5r8p1_owner_authorization_verification,Owner authorization verification stage,Embedded unsigned latency trace,g5r8p1,Monotonic stage elapsed,ms,MEASURED_UNSIGNED_FAILURE_REPORT,1,0.868
+g5r8p1_production_safety_snapshot_before,Production snapshot before,Embedded unsigned latency trace,g5r8p1,Monotonic stage elapsed,ms,MEASURED_UNSIGNED_FAILURE_REPORT,1,314.406
+g5r8p1_probe_hash_verification,Probe hash verification stage,Embedded unsigned latency trace,g5r8p1,Monotonic stage elapsed,ms,MEASURED_UNSIGNED_FAILURE_REPORT,1,1.218
+g5r8p1_candidate_rule_validation,Candidate rule validation stage,Embedded unsigned latency trace,g5r8p1,Monotonic stage elapsed,ms,MEASURED_UNSIGNED_FAILURE_REPORT,1,121.420
+g5r8p1_isolated_runtime_activation_stage,Isolated runtime activation stage,Embedded unsigned latency trace,g5r8p1,"Stage elapsed, distinct from total activation window",ms,MEASURED_UNSIGNED_FAILURE_REPORT,1,3420.430
+g5r8p1_probe_verification_active,Active probe verification stage,Embedded unsigned latency trace,g5r8p1,Monotonic stage elapsed across six probes,ms,MEASURED_UNSIGNED_FAILURE_REPORT,6,103171.292
+g5r8p1_mandatory_rollback,Mandatory rollback stage,Embedded unsigned latency trace,g5r8p1,Actual rollback elapsed; calibration reported separately,ms,MEASURED_UNSIGNED_FAILURE_REPORT,1,272.045
+g5r8p1_post_rollback_verification,Post-rollback verification stage,Embedded unsigned latency trace,g5r8p1,Monotonic stage elapsed across six probes,ms,MEASURED_UNSIGNED_FAILURE_REPORT,6,96936.766
+g5r8p1_production_safety_snapshot_after,Production snapshot after,Embedded unsigned latency trace,g5r8p1,Monotonic stage elapsed,ms,MEASURED_UNSIGNED_FAILURE_REPORT,1,1911.052
+g5r8p1_active_probe_observations,Active probe observation windows,Embedded unsigned latency trace,g5r8p1,Trace elapsed distribution; CSV retains separate probe-result durations,ms,MEASURED_UNSIGNED_FAILURE_REPORT,6,min=15404.840; mean=17184.574; median=16133.132; p95=21422.496; max=22959.071; sum=103107.442
+g5r8p1_post_rollback_probe_observations,Post-rollback probe observation windows,Embedded unsigned latency trace,g5r8p1,Trace elapsed distribution; CSV retains separate probe-result durations,ms,MEASURED_UNSIGNED_FAILURE_REPORT,6,min=15380.834; mean=15989.301; median=15988.452; p95=16598.272; max=16605.894; sum=95935.803
+g5r8p1_combined_probe_windows,Combined 12 probe observation windows,Embedded unsigned latency trace,g5r8p1,Window aggregate only; not end-to-end latency,ms,MEASURED_UNSIGNED_FAILURE_REPORT,12,min=15380.834; mean=16586.937; median=16125.156; p95=19578.607; max=22959.071; sum=199043.245
+g5r8p1_rollback_calibration,Rollback timing calibration,Owner-supplied operational result,g5r8p1,Three calibration samples; not actual rollback duration,s,MEASURED_UNSIGNED_FAILURE_REPORT,3,min=0.298525; median=0.334766; max=1.701373; reserve=5.104120
+g5r8p1_activation_status,Isolated activation outcome,Owner-supplied G5R8P1 operational result,g5r8p1,Outcome only; not a duration,validation_result,PASS_OWNER_SUPPLIED_NOT_TIMED,1,VERIFIED_ISOLATED_ACTIVATION
+g5r8p1_rollback_status,Mandatory isolated rollback,Owner-supplied G5R8P1 operational result,g5r8p1,Outcome only; actual duration separately measured,validation_result,PASS_OWNER_SUPPLIED_NOT_TIMED,1,VERIFIED_MANDATORY_ROLLBACK
+g5r8p1_cleanup_status,Child termination and runtime artifact cleanup,Owner-supplied G5R8P1 operational result,g5r8p1,Outcome only; cleanup duration not measured,validation_result,PASS_OWNER_SUPPLIED_NOT_TIMED,1,VERIFIED
+g5r8p1_production_state_check,Production before/after snapshots,Owner-supplied G5R8P1 operational result,g5r8p1,Snapshots equal; outcome only,validation_result,PASS_OWNER_SUPPLIED_NOT_TIMED,1,UNCHANGED
+g5r8p1_cleanup_duration,Cleanup elapsed duration,Runtime diagnostics,g5r8p1,No paired cleanup start/end timestamps,ms,NOT_MEASURED,0,NOT_MEASURED
+g5r8p1_owner_approval_wait,Owner approval wait,Runtime diagnostics,g5r8p1,No paired wait timestamps supplied,s,NOT_MEASURED,0,NOT_MEASURED
+g5r8p1_capture_start_sealing,Capture start and sealing,No sequential signed trace,g5r8p1,No current attempt duration supplied,ms,NOT_MEASURED,0,NOT_MEASURED
+g5r8p1_handoff_transport_receipt,Handoff transport and receipt,No sequential signed trace,g5r8p1,No current attempt duration supplied,ms,NOT_MEASURED,0,NOT_MEASURED
+g5r8p1_worker_queue_processing,Worker queue and full processing,No sequential signed trace,g5r8p1,No current attempt duration supplied,ms,NOT_MEASURED,0,NOT_MEASURED
+g5r8p1_feature_extraction_model_inference,Feature extraction and model inference,No sequential signed trace,g5r8p1,Do not reuse historical measurements,ms,NOT_MEASURED,0,NOT_MEASURED
+g5r8p1_full_hybrid_evidence,Full Hybrid evidence extraction,No sequential signed trace,g5r8p1,No current attempt duration supplied,ms,NOT_MEASURED,0,NOT_MEASURED
+g5r8p1_complete_t0_t11,Complete sequential G6 T0-T11 latency,No signed sequential trace,g5r8p1,T0-T11 mapping remains proposed; complete trace absent,ms,NOT_MEASURED,0,NOT_MEASURED
+g5r8p1_signed_runtime_acceptance,Signed G5 runtime evidence,Runtime evidence file absent,g5r8p1,Verifier rejected producer-valid chronology; no signature available,validation_result,UNSIGNED_UNVERIFIED,0,UNSIGNED_UNVERIFIED
