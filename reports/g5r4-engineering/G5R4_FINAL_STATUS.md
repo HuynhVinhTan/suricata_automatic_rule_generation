@@ -40,6 +40,16 @@ G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
+## Addendum — final timestamp-contract reconciliation (2026-12-02)
+
+The owner-reported single attempt `g5r8p1` verified isolated activation and mandatory rollback: all 12/12 independent observations passed (6/6 active, 6/6 post-rollback), with 24/24 expected/matched flows per probe. A1/A2/A3 each had 8 candidate alerts; normals plus all post-rollback probes had zero candidate alerts. Activation was 103.8049576 seconds (<300 seconds). Cleanup, child-process stop, runtime artifact removal, and unchanged production snapshots were verified. Audit chain 53/53; SHA256 `8696f97a3d0a268edd7cff2e3be294edfa2bc1bd7c98ce169384c6ccff36d3d6`.
+
+**Signed runtime acceptance is unavailable.** The signed runtime evidence file does not exist because final verification rejected the producer's valid chronology (`replay_started_at <= replay_ended_at = observation_started_at <= observation_ended_at`). Failure report SHA256: `45ae7ad8c3efa9bbe3fcbfe8290d8aa27cd36efce6b84f49e42484c11bd565a6`; runtime diagnostic SHA256: `36766cca6bb01a760616b684ca2024934b9f87fa6a5e5544b04731a208f531b5`.
+
+The verifier now enforces `replay_started_at <= replay_ended_at <= observation_started_at <= observation_ended_at`; equality is valid. The producer was not changed. Offline verification passed after this correction: bridge 11 passed; probe observer 17 passed; G5R4/preflight regressions 83 passed; full suite 867 passed, 55 skipped; `compileall` passed.
+
+Record live activation and rollback as verified from the supplied operational evidence, but keep signed runtime acceptance **unsigned/unverified**. Current status: `G5R4_PREFLIGHT_PASS=TRUE (owner-reported)`; `G5R4_AUTHORIZATION_CREATED=TRUE`; `G5R4_RUNTIME_ATTEMPT_STARTED=TRUE`; `G5R4_ROLLBACK_PASS=TRUE`; `G5R4_PRODUCTION_UNCHANGED=TRUE`; `G5R4_RUNTIME_SIGNATURE_PASS=FALSE`; `G5R4_RUNTIME_ACCEPTANCE=UNSIGNED_UNVERIFIED`. No `G5R4_PASS` is asserted. Historical report entries and evidence hashes are preserved; no new live activation, authorization, nonce, production deployment, or runtime signature was performed.
+
 Final offline verification: focused G5 set **196 passed, 4 skipped** and full suite **846 passed, 55 skipped**. Compileall, diff whitespace check, and CLI help passed.
 
 Native socket, exact-candidate, rollback, cleanup and integration `TRUE` values are supported by the hash-verified archive. The 300-second activation budget remains UNVERIFIED because full startup, validation, privilege-drop, ACL-cleanup, and signing durations are not established. Runtime acceptance is NOT_RUN. PR #5 remains OPEN/DRAFT and has not been merged.

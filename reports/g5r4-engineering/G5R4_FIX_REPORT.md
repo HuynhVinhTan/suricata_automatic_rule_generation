@@ -48,6 +48,16 @@ G5R4_300S_ACTIVATION_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
+## Addendum — runtime evidence timestamp correction (2026-12-02)
+
+The owner-reported `g5r8p1` live evidence verifies isolated activation and mandatory rollback: all 12/12 independent probe observations passed (6/6 active, 6/6 rollback), with 24/24 expected/matched flows per probe. Attacks A1/A2/A3 produced 8 candidate alerts each; normals N1/N2/N3 and all six post-rollback probes produced zero candidate alerts. Activation took 103.8049576 seconds (<300 seconds). Cleanup, child termination, runtime-artifact removal, and equal production before/after snapshots were verified. Audit verification was 53/53; SHA256 `8696f97a3d0a268edd7cff2e3be294edfa2bc1bd7c98ce169384c6ccff36d3d6`.
+
+Final verification could not produce a signed runtime evidence file: the verifier's timestamp order contradicted the unchanged producer, which sets observation start equal to replay end. The failure report SHA256 is `45ae7ad8c3efa9bbe3fcbfe8290d8aa27cd36efce6b84f49e42484c11bd565a6`; runtime diagnostic SHA256 is `36766cca6bb01a760616b684ca2024934b9f87fa6a5e5544b04731a208f531b5`.
+
+The source fix changes only `verify_frozen_runtime_result` to require `replay_started_at <= replay_ended_at <= observation_started_at <= observation_ended_at`, allowing equality at the boundary. The producer and unrelated security, flow-correlation, signature, rollback, cleanup, deadline, and production-integrity checks are unchanged. Synthetic fixtures and rejection cases were updated accordingly.
+
+Offline verification after the correction: frozen-candidate bridge 11 passed; probe observer 17 passed; G5R4/preflight regressions 83 passed; full suite 867 passed, 55 skipped; `compileall` passed. Current status: `G5R4_PREFLIGHT_PASS=TRUE (owner-reported)`; `G5R4_AUTHORIZATION_CREATED=TRUE`; `G5R4_RUNTIME_ATTEMPT_STARTED=TRUE`; `G5R4_ROLLBACK_PASS=TRUE`; `G5R4_PRODUCTION_UNCHANGED=TRUE`; `G5R4_RUNTIME_SIGNATURE_PASS=FALSE`; `G5R4_RUNTIME_ACCEPTANCE=UNSIGNED_UNVERIFIED`. Live activation/rollback are recorded as verified from owner-supplied evidence; signed runtime acceptance remains unavailable and unverified. No `G5R4_PASS` is claimed, and historical report content and evidence hashes above are preserved.
+
 Final verification: focused G5 set **196 passed, 4 skipped**; full offline suite **846 passed, 55 skipped**. Compileall, diff whitespace check, and the preparation CLI help path passed.
 
 ## 2026-12-01 outer-deadline redesign and audit recovery

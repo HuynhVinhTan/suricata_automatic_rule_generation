@@ -89,6 +89,20 @@ G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
+## Addendum — runtime evidence timestamp contract (2026-12-02)
+
+The owner-reported `g5r8p1` execution verified isolated activation and mandatory rollback. All 12/12 independent probe observations passed: active probes 6/6 and rollback probes 6/6, with 24/24 expected/matched flows for every probe. A1/A2/A3 each produced 8 candidate alerts, N1/N2/N3 produced zero, and all six post-rollback probes produced zero candidate alerts. Activation took 103.8049576 seconds, below the 300-second limit. Cleanup, child-process termination, runtime-artifact removal, and equal production before/after snapshots were verified. The audit chain verified 53/53 records; audit SHA256 is `8696f97a3d0a268edd7cff2e3be294edfa2bc1bd7c98ce169384c6ccff36d3d6`.
+
+The signed runtime evidence file is absent. Final verification rejected the result because the producer records `replay_started_at <= replay_ended_at = observation_started_at <= observation_ended_at`, while `verify_frozen_runtime_result` required observation to start before replay. The failure report SHA256 is `45ae7ad8c3efa9bbe3fcbfe8290d8aa27cd36efce6b84f49e42484c11bd565a6`; the runtime diagnostic SHA256 is `36766cca6bb01a760616b684ca2024934b9f87fa6a5e5544b04731a208f531b5`.
+
+The verifier now enforces `replay_started_at <= replay_ended_at <= observation_started_at <= observation_ended_at`; equality at the replay/observation boundary is valid. The runtime producer was not changed. This identifies the inconsistent verifier invariant as the cause of the unavailable signature, without changing any other acceptance checks.
+
+## Offline correction status
+
+At baseline `b8f1e4e9feba6d82af0be100f963300ee2eafcd0`, regression fixtures were updated to use the producer's observation chronology. Tests reject observation overlapping replay, observation ending before it starts, and replay ending before it starts, while valid chronology is covered for active and rollback probes. Offline verification passed: bridge 11/11; probe observer 17/17; G5R4/preflight regressions 83/83; full pytest 867 passed, 55 skipped; `compileall` passed.
+
+The historical live activation and rollback remain verified from the supplied operational evidence. Current status: `G5R4_PREFLIGHT_PASS=TRUE (owner-reported)`; `G5R4_AUTHORIZATION_CREATED=TRUE`; `G5R4_RUNTIME_ATTEMPT_STARTED=TRUE`; `G5R4_ROLLBACK_PASS=TRUE`; `G5R4_PRODUCTION_UNCHANGED=TRUE`; `G5R4_RUNTIME_SIGNATURE_PASS=FALSE`; `G5R4_RUNTIME_ACCEPTANCE=UNSIGNED_UNVERIFIED`. Signed runtime acceptance remains unavailable because no signed evidence file exists. No `G5R4_PASS` is claimed, and no historical evidence or hash was modified.
+
 Final verification: focused G5 set **196 passed, 4 skipped**; full offline suite **846 passed, 55 skipped**. Compileall, diff whitespace check, and the preparation CLI help path passed.
 
 The native socket, exact-candidate, rollback, cleanup, and integration flags are supported by the corrected archive. End-to-end 300-second feasibility remains UNVERIFIED and runtime acceptance remains NOT_RUN. No authorization or signed runtime attempt was created.

@@ -83,6 +83,16 @@ G5R4_300S_BUDGET_FEASIBLE=UNVERIFIED
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
+## Addendum — operational evidence and signed-evidence status (2026-12-02)
+
+For the single owner-authorized attempt `g5r8p1`, supplied operational evidence verifies isolated activation and mandatory rollback. All 12/12 independent observations passed: active and rollback observations passed 6/6 each, with 24/24 expected/matched flows for every probe. Attack alerts were 8 each for A1/A2/A3; normal alerts were 0 for N1/N2/N3; post-rollback candidate alerts were 0 for all six probes. Activation duration was 103.8049576 seconds, below 300 seconds. Cleanup, child termination, runtime-artifact removal, production before/after equality, and audit chain verification (53/53) were reported. Audit SHA256: `8696f97a3d0a268edd7cff2e3be294edfa2bc1bd7c98ce169384c6ccff36d3d6`.
+
+The runtime evidence file was not created because final verification rejected a timestamp-contract mismatch. The producer records replay end equal to observation start; the validator had required observation start before replay. Failure report SHA256: `45ae7ad8c3efa9bbe3fcbfe8290d8aa27cd36efce6b84f49e42484c11bd565a6`. Runtime diagnostic SHA256: `36766cca6bb01a760616b684ca2024934b9f87fa6a5e5544b04731a208f531b5`.
+
+The offline verifier now accepts `replay_started_at <= replay_ended_at <= observation_started_at <= observation_ended_at`, including equality at the boundary. The runtime producer is unchanged. Offline tests and compileall passed after the correction (bridge 11, observer 17, G5R4/preflight 83, full suite 867 passed and 55 skipped). This source correction does not retroactively create or sign runtime evidence.
+
+**Readiness remains split:** the supplied evidence verifies live isolated activation and rollback; signed runtime acceptance remains unavailable and unverified. Current status: `G5R4_PREFLIGHT_PASS=TRUE (owner-reported)`; `G5R4_AUTHORIZATION_CREATED=TRUE`; `G5R4_RUNTIME_ATTEMPT_STARTED=TRUE`; `G5R4_ROLLBACK_PASS=TRUE`; `G5R4_PRODUCTION_UNCHANGED=TRUE`; `G5R4_RUNTIME_SIGNATURE_PASS=FALSE`; `G5R4_RUNTIME_ACCEPTANCE=UNSIGNED_UNVERIFIED`. Do not report `G5R4_PASS`. Production deployment remains prohibited.
+
 Final offline verification: focused G5 set **196 passed, 4 skipped** and full suite **846 passed, 55 skipped**. Compileall, diff whitespace check, and CLI help passed.
 
 ## Offline verification

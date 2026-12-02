@@ -334,7 +334,7 @@ def test_runtime_result_requires_rollback_cleanup_and_unchanged_production():
                 "counter_delta": {"capture.kernel_packets": 1, "decoder.pkts": 1},
                 "replay_started_at": "2026-11-27T00:00:00+00:00",
                 "replay_ended_at": "2026-11-27T00:00:01+00:00",
-                "observation_started_at": "2026-11-27T00:00:00+00:00",
+                "observation_started_at": "2026-11-27T00:00:01+00:00",
                 "observation_ended_at": "2026-11-27T00:00:02+00:00",
                 "eve_offset_start": 0, "eve_offset_end": 100, "elapsed_ms": 2000.0,
                 "clock_type": "monotonic",
@@ -371,6 +371,41 @@ def test_runtime_result_requires_rollback_cleanup_and_unchanged_production():
         "approved": False,
         "deployed": False,
     }
+    invalid_probe_times = (
+        {
+            "replay_started_at": "2026-11-27T00:00:00+00:00",
+            "replay_ended_at": "2026-11-27T00:00:01+00:00",
+            "observation_started_at": "2026-11-27T00:00:00.500000+00:00",
+            "observation_ended_at": "2026-11-27T00:00:02+00:00",
+        },
+        {
+            "replay_started_at": "2026-11-27T00:00:00+00:00",
+            "replay_ended_at": "2026-11-27T00:00:01+00:00",
+            "observation_started_at": "2026-11-27T00:00:01+00:00",
+            "observation_ended_at": "2026-11-27T00:00:00.500000+00:00",
+        },
+        {
+            "replay_started_at": "2026-11-27T00:00:01.500000+00:00",
+            "replay_ended_at": "2026-11-27T00:00:01+00:00",
+            "observation_started_at": "2026-11-27T00:00:01+00:00",
+            "observation_ended_at": "2026-11-27T00:00:02+00:00",
+        },
+    )
+    for timestamps in invalid_probe_times:
+        invalid = copy.deepcopy(result)
+        invalid["probe_results"][0].update(timestamps)
+        invalid_signed = sign_record(
+            invalid, runtime_private, b"runtime-password", domain="g5-frozen-runtime-v1"
+        )
+        with pytest.raises(FrozenCandidateError, match="observation boundaries"):
+            verify_frozen_runtime_result(candidate, replay, invalid_signed, runtime_public)
+
+    assert {probe["phase"] for probe in result["probe_results"]} == {"active", "rollback"}
+    assert all(
+        probe["replay_started_at"] <= probe["replay_ended_at"]
+        == probe["observation_started_at"] <= probe["observation_ended_at"]
+        for probe in result["probe_results"]
+    )
     signed = sign_record(result, runtime_private, b"runtime-password", domain="g5-frozen-runtime-v1")
     assert verify_frozen_runtime_result(candidate, replay, signed, runtime_public) is True
     assert private_key_matches_public(runtime_private, b"runtime-password", runtime_public) is True
@@ -431,7 +466,7 @@ def test_runtime_result_latency_trace_is_bound_to_candidate_run():
                 "counter_delta": {"capture.kernel_packets": 1, "decoder.pkts": 1},
                 "replay_started_at": "2026-11-27T00:00:00+00:00",
                 "replay_ended_at": "2026-11-27T00:00:01+00:00",
-                "observation_started_at": "2026-11-27T00:00:00+00:00",
+                "observation_started_at": "2026-11-27T00:00:01+00:00",
                 "observation_ended_at": "2026-11-27T00:00:02+00:00",
                 "eve_offset_start": 0, "eve_offset_end": 100, "elapsed_ms": 2000.0,
                 "clock_type": "monotonic",

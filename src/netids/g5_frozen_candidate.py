@@ -458,8 +458,8 @@ def verify_frozen_runtime_result(candidate, replay, result, runtime_public_pem):
                 raise FrozenCandidateError(f"runtime probe {field} is invalid") from exc
             _require(probe_times[field].tzinfo is not None, f"runtime probe {field} has no timezone")
         _require(
-            probe_times["observation_started_at"] <= probe_times["replay_started_at"]
-            <= probe_times["replay_ended_at"] <= probe_times["observation_ended_at"],
+            probe_times["replay_started_at"] <= probe_times["replay_ended_at"]
+            <= probe_times["observation_started_at"] <= probe_times["observation_ended_at"],
             "runtime probe observation boundaries are inconsistent",
         )
         for field in ("eve_offset_start", "eve_offset_end"):

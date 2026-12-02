@@ -99,6 +99,16 @@ G5R4_OFFLINE_TESTS_PASS=TRUE (784 passed, 51 skipped)
 G5R4_RUNTIME_ACCEPTANCE=NOT_RUN
 ```
 
+## Addendum — g5r8p1 evidence reconciliation and offline timestamp regression (2026-12-02)
+
+Owner-supplied live results: all 12/12 independent probe observations passed (active 6/6, rollback 6/6), with 24/24 expected/matched flows per probe. A1/A2/A3 each yielded 8 candidate alerts; N1/N2/N3 yielded 0; all six post-rollback probes yielded 0. Isolated activation and mandatory rollback were verified in 103.8049576 seconds (<300 seconds). Cleanup, child termination, runtime artifact removal, and equal production before/after snapshots were verified. Audit chain: 53/53; SHA256 `8696f97a3d0a268edd7cff2e3be294edfa2bc1bd7c98ce169384c6ccff36d3d6`.
+
+Signed runtime evidence is unavailable: the verifier rejected the producer's valid chronology because it required observation to begin before replay. Failure report SHA256: `45ae7ad8c3efa9bbe3fcbfe8290d8aa27cd36efce6b84f49e42484c11bd565a6`. Runtime diagnostic SHA256: `36766cca6bb01a760616b684ca2024934b9f87fa6a5e5544b04731a208f531b5`.
+
+The offline regression now covers valid `replay start <= replay end = observation start <= observation end` in both active and rollback phases, and rejects observation starting before replay ends, observation ending before it starts, and replay ending before it starts. Runtime signature verification tests remain in place.
+
+Post-fix offline results: frozen-candidate bridge **11 passed**; G5 probe observer **17 passed**; G5R4 hardening/active-ruleset/preflight **83 passed**; full pytest **867 passed, 55 skipped**; `compileall` passed. These are offline source results only. Current status: `G5R4_PREFLIGHT_PASS=TRUE (owner-reported)`; `G5R4_AUTHORIZATION_CREATED=TRUE`; `G5R4_RUNTIME_ATTEMPT_STARTED=TRUE`; `G5R4_ROLLBACK_PASS=TRUE`; `G5R4_PRODUCTION_UNCHANGED=TRUE`; `G5R4_RUNTIME_SIGNATURE_PASS=FALSE`; `G5R4_RUNTIME_ACCEPTANCE=UNSIGNED_UNVERIFIED`. Historical live activation and rollback are verified from the supplied operational evidence; signed runtime acceptance remains unsigned/unverified. No `G5R4_PASS` is asserted, and historical entries/hashes remain intact.
+
 ## 2026-12-01 outer-deadline redesign and audit recovery
 
 ### Code and test status
