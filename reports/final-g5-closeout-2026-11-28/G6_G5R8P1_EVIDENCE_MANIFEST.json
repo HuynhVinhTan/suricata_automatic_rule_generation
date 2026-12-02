@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "attempt_id": "g5r8p1",
+  "generated_date": "2026-12-02",
+  "source_evidence": [
+    {
+      "path": "/home/tanhv/suricata-rule-review/isolated-lifecycle-9103005/attempts/g5r8p1/failure/sid9103005-runtime-failure.json",
+      "sha256": "45ae7ad8c3efa9bbe3fcbfe8290d8aa27cd36efce6b84f49e42484c11bd565a6",
+      "verification": "Owner supplied hash-verified VM1 terminal evidence"
+    },
+    {
+      "path": "/home/tanhv/suricata-rule-review/isolated-lifecycle-9103005/attempts/g5r8p1/logs/runtime-diagnostics.jsonl",
+      "sha256": "36766cca6bb01a760616b684ca2024934b9f87fa6a5e5544b04731a208f531b5",
+      "verification": "Owner supplied hash-verified VM1 terminal evidence"
+    }
+  ],
+  "supplemental_artifacts": {
+    "G6_LATENCY_REPORT.md": "626bac6294c501e072e5e57690df98b7ee9139feb61769234e228604d622a864",
+    "G6_LATENCY_TABLE.csv": "39f0335ae316b261c175901214bb2976c2ccf2c581f7708d53ba345a7371953c",
+    "G6_G5R8P1_PROBE_LATENCY.csv": "c038d61a772dd31b796942f6d60f0423fa6d27f26409db05967c565cc003d06f"
+  },
+  "provenance": {
+    "status": "MEASURED_UNSIGNED_FAILURE_REPORT",
+    "latency_trace_binding": "unsigned_failure_record_field",
+    "trace_run_id": "g4-rst-dev-20261124T075112Z-9d0b815b",
+    "attempt_id": "g5r8p1",
+    "run_id_matches_attempt": false,
+    "failure_outcome": "FAILED",
+    "accepted": false,
+    "signed_runtime_acceptance": "UNSIGNED_UNVERIFIED"
+  },
+  "probe_boundaries": {
+    "status": "NOT_MEASURED",
+    "reason": "Boundary timestamp values were not present in supplied task message; no values inferred"
+  },
+  "acceptance": {
+    "isolated_activation": "VERIFIED_OPERATIONAL",
+    "mandatory_rollback": "VERIFIED_OPERATIONAL",
+    "production_unchanged": "VERIFIED_OPERATIONAL",
+    "audit_chain": "53/53 verified",
+    "audit_sha256": "8696f97a3d0a268edd7cff2e3be294edfa2bc1bd7c98ce169384c6ccff36d3d6",
+    "signed_runtime_evidence": "UNAVAILABLE"
+  }
+}
