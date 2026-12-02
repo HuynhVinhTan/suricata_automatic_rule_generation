@@ -15,9 +15,9 @@
     }
   ],
   "supplemental_artifacts": {
-    "G6_LATENCY_REPORT.md": "626bac6294c501e072e5e57690df98b7ee9139feb61769234e228604d622a864",
+    "G6_LATENCY_REPORT.md": "17c7c9e04f2a33d9d5cc4a7b61f3e970e792fe425581e6ea58ce78ace8242c86",
     "G6_LATENCY_TABLE.csv": "39f0335ae316b261c175901214bb2976c2ccf2c581f7708d53ba345a7371953c",
-    "G6_G5R8P1_PROBE_LATENCY.csv": "c038d61a772dd31b796942f6d60f0423fa6d27f26409db05967c565cc003d06f"
+    "G6_G5R8P1_PROBE_LATENCY.csv": "27d03cfa20dfe6daa3c69ce73d6d0f035b79eac1a9df827c3c213fdeb216abde"
   },
   "provenance": {
     "status": "MEASURED_UNSIGNED_FAILURE_REPORT",
@@ -30,8 +30,14 @@
     "signed_runtime_acceptance": "UNSIGNED_UNVERIFIED"
   },
   "probe_boundaries": {
-    "status": "NOT_MEASURED",
-    "reason": "Boundary timestamp values were not present in supplied task message; no values inferred"
+    "status": "MEASURED_UNSIGNED_FAILURE_REPORT",
+    "records": 12,
+    "all_timestamps_timezone_aware_utc": true,
+    "replay_end_equals_observation_start_count": 12,
+    "chronology": "replay_started_at <= replay_ended_at == observation_started_at <= observation_ended_at",
+    "source_path": "/home/tanhv/suricata-rule-review/isolated-lifecycle-9103005/attempts/g5r8p1/failure/sid9103005-runtime-failure.json",
+    "source_sha256": "45ae7ad8c3efa9bbe3fcbfe8290d8aa27cd36efce6b84f49e42484c11bd565a6",
+    "signed_evidence": false
   },
   "acceptance": {
     "isolated_activation": "VERIFIED_OPERATIONAL",
